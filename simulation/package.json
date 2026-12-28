@@ -1,0 +1,24 @@
+{
+  "name": "gli-car-simulation",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "export-model": "/usr/local/blender/blender --background ../real_data_test.blend --python tools/export_car.py",
+    "analyze-log": "python3 tools/analyze_log.py",
+    "prepare-audio": "python3 tools/prepare_audio.py",
+    "test:sim": "tsx src/vehicle/__verify_sim.ts"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.5"
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.vite/
+*.local
+public/models/*.glb
+public/data/real_drive_replay.json
+public/audio/*.wav
+tmp/
+__pycache__/

@@ -1,0 +1,791 @@
+#include "adxl345.h"
+#include "app_state.h"
+#include "board_config.h"
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "driver/spi_master.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_psram.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "mcp2515.h"
+#include "tp20_kwp.h"
+#include "nvs_flash.h"
+#include "sd_logger.h"
+#include "ssd1351.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *TAG = "gli_logger";
+
+/* Shared state + SPI3 bus mutex + ring buffer */
+static SemaphoreHandle_t s_state_mux = NULL;
+static SemaphoreHandle_t s_spi3_mux = NULL;
+static volatile bool s_sd_paused = false;
+static telemetry_snapshot_t s_state;
+
+static portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
+static log_record_t *s_ring = NULL;
+static uint32_t s_ring_cap = 0;
+static uint32_t s_ring_head = 0;
+static uint32_t s_ring_tail = 0;
+static uint32_t s_ring_drops = 0;
+static uint32_t s_seq_counter = 0;
+
+void app_state_lock(void) { xSemaphoreTake(s_state_mux, portMAX_DELAY); }
+void app_state_unlock(void) { xSemaphoreGive(s_state_mux); }
+/* Serializes ALL SPI3_HOST access (MCP2515 + sdspi + FATFS) across Core 0 & Core 1 */
+void app_spi3_lock(void) { if (s_spi3_mux) xSemaphoreTake(s_spi3_mux, portMAX_DELAY); }
+void app_spi3_unlock(void) { if (s_spi3_mux) xSemaphoreGive(s_spi3_mux); }
+void app_sd_set_paused(bool paused) { s_sd_paused = paused; }
+bool app_sd_is_paused(void) { return s_sd_paused; }
+telemetry_snapshot_t *app_state_mut(void) { return &s_state; }
+
+void app_state_get(telemetry_snapshot_t *out) {
+    app_state_lock();
+    *out = s_state;
+    app_state_unlock();
+    log_ring_stats(&out->ring_used, &out->ring_cap, &out->ring_drops);
+}
+
+bool log_ring_push(const log_record_t *rec) {
+    if (!s_ring || s_ring_cap == 0) return false;
+    bool ok = false;
+    portENTER_CRITICAL(&s_ring_mux);
+    uint32_t next = (s_ring_head + 1) % s_ring_cap;
+    if (next == s_ring_tail) {
+        s_ring_drops++;
+    } else {
+        s_ring[s_ring_head] = *rec;
+        s_ring[s_ring_head].seq = ++s_seq_counter;
+        s_ring_head = next;
+        ok = true;
+    }
+    portEXIT_CRITICAL(&s_ring_mux);
+    return ok;
+}
+
+bool log_ring_pop(log_record_t *out) {
+    if (!s_ring || s_ring_cap == 0) return false;
+    bool ok = false;
+    portENTER_CRITICAL(&s_ring_mux);
+    if (s_ring_tail != s_ring_head) {
+        *out = s_ring[s_ring_tail];
+        s_ring_tail = (s_ring_tail + 1) % s_ring_cap;
+        ok = true;
+    }
+    portEXIT_CRITICAL(&s_ring_mux);
+    return ok;
+}
+
+void log_ring_stats(uint32_t *used, uint32_t *cap, uint32_t *drops) {
+    portENTER_CRITICAL(&s_ring_mux);
+    if (used)  *used  = (s_ring_head + s_ring_cap - s_ring_tail) % s_ring_cap;
+    if (cap)   *cap   = s_ring_cap;
+    if (drops) *drops = s_ring_drops;
+    portEXIT_CRITICAL(&s_ring_mux);
+}
+
+void app_trigger_sync_mark(void) {
+    uint64_t now = esp_timer_get_time();
+    log_record_t rec = { .t_us = now, .type = REC_MARK, .mark = 1 };
+    app_state_lock();
+    rec.ax_g = s_state.ax_g;
+    rec.ay_g = s_state.ay_g;
+    rec.az_g = s_state.az_g;
+    s_state.mark_count++;
+    s_state.peak_g = 0.0f;
+    s_state.flash_until_us = now + 120000ULL; /* 120 ms magenta camera sync flash */
+    app_state_unlock();
+    log_ring_push(&rec);
+    ESP_LOGI(TAG, "SYNC MARK #%lu @ %llu us", (unsigned long)s_state.mark_count, (unsigned long long)now);
+}
+
+/* ---- Core 1 Task: ADXL345 @ 400 Hz with graceful missing/retry ---- */
+static void imu_task(void *arg) {
+    i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)arg;
+    adxl345_t imu = { 0 };
+    uint64_t last_retry_us = 0;
+    uint64_t rate_window_us = esp_timer_get_time();
+    uint32_t rate_count = 0;
+    int err_streak = 0;
+    TickType_t last_wake = xTaskGetTickCount();
+
+    while (1) {
+        uint64_t now = esp_timer_get_time();
+        if (!imu.ready) {
+            if (now - last_retry_us >= (uint64_t)SUBSYS_RETRY_MS * 1000ULL) {
+                last_retry_us = now;
+                if (adxl345_init(&imu, bus) == ESP_OK) {
+                    app_state_lock();
+                    s_state.imu.state = SUBSYS_OK;
+                    snprintf(s_state.imu.detail, 24, "ADXL345 0x%02X", imu.addr);
+                    app_state_unlock();
+                    err_streak = 0;
+                    last_wake = xTaskGetTickCount();
+                } else {
+                    app_state_lock();
+                    s_state.imu.state = SUBSYS_MISSING;
+                    snprintf(s_state.imu.detail, 24, "NO 0x53/0x1D");
+                    s_state.imu_hz = 0;
+                    app_state_unlock();
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        float ax = 0, ay = 0, az = 0;
+        if (adxl345_read_g(&imu, &ax, &ay, &az) == ESP_OK) {
+            err_streak = 0;
+            rate_count++;
+            float g_horiz = sqrtf(ax * ax + ay * ay);
+
+            log_record_t rec = {
+                .t_us = now,
+                .type = REC_IMU,
+                .ax_g = ax, .ay_g = ay, .az_g = az,
+            };
+            log_ring_push(&rec);
+
+            app_state_lock();
+            s_state.ax_g = ax;
+            s_state.ay_g = ay;
+            s_state.az_g = az;
+            if (g_horiz > s_state.peak_g) s_state.peak_g = g_horiz;
+            s_state.imu_last_us = now;
+            if (now - rate_window_us >= 1000000ULL) {
+                s_state.imu_hz = rate_count;
+                rate_count = 0;
+                rate_window_us = now;
+            }
+            app_state_unlock();
+        } else if (++err_streak >= 10) {
+            ESP_LOGW(TAG, "ADXL345 I2C lost, dropping to retry mode");
+            adxl345_deinit(&imu);
+            app_state_lock();
+            s_state.imu.state = SUBSYS_ERROR;
+            snprintf(s_state.imu.detail, 24, "I2C LOST");
+            s_state.imu_hz = 0;
+            app_state_unlock();
+        }
+
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(2)); /* ~400-500 Hz polling */
+    }
+}
+
+/* ---- Core 1 Task: MCP2515 ISO 15765-4 OBD-II Poller (8 MHz, 500 kbps) ---- */
+static const uint8_t FAST_PIDS[] = { 0x0C, 0x0D, 0x0B, 0x10, 0x11 };
+static const uint8_t SLOW_PIDS[] = { 0x0F, 0x0E, 0x05, 0x49, 0x42 };
+
+static void decode_obd_pid(const can_frame_t *f, log_record_t *rec, telemetry_snapshot_t *st) {
+    if (f->dlc < 4 || f->data[1] != 0x41) return;
+    uint8_t pid = f->data[2];
+    uint8_t A = f->data[3];
+    uint8_t B = f->dlc >= 5 ? f->data[4] : 0;
+
+    switch (pid) {
+        case 0x0C: /* RPM */
+            rec->rpm = ((A * 256.0f) + B) * 0.25f;
+            rec->valid_mask |= CAN_BIT_RPM;
+            st->rpm = rec->rpm;
+            st->can_valid_mask |= CAN_BIT_RPM;
+            break;
+        case 0x0D: /* Vehicle Speed (km/h) */
+            rec->speed_kph = (float)A;
+            rec->valid_mask |= CAN_BIT_SPEED;
+            st->speed_kph = rec->speed_kph;
+            st->can_valid_mask |= CAN_BIT_SPEED;
+            break;
+        case 0x0B: /* MAP (kPa abs) */
+            rec->map_kpa = (float)A;
+            rec->valid_mask |= CAN_BIT_MAP;
+            st->map_kpa = rec->map_kpa;
+            st->boost_psi = (rec->map_kpa - AMBIENT_PRESSURE_KPA) * 0.1450377f;
+            st->can_valid_mask |= CAN_BIT_MAP;
+            break;
+        case 0x10: /* MAF (g/s) */
+            rec->maf_gs = ((A * 256.0f) + B) * 0.01f;
+            rec->valid_mask |= CAN_BIT_MAF;
+            st->maf_gs = rec->maf_gs;
+            st->can_valid_mask |= CAN_BIT_MAF;
+            break;
+        case 0x11: /* Throttle (%) */
+            rec->thr_pct = A * (100.0f / 255.0f);
+            rec->valid_mask |= CAN_BIT_THR;
+            st->thr_pct = rec->thr_pct;
+            st->can_valid_mask |= CAN_BIT_THR;
+            break;
+        case 0x49: /* Pedal Position D (%) */
+            rec->pedal_pct = A * (100.0f / 255.0f);
+            rec->valid_mask |= CAN_BIT_PEDAL;
+            st->pedal_pct = rec->pedal_pct;
+            st->can_valid_mask |= CAN_BIT_PEDAL;
+            break;
+        case 0x0F: /* IAT (C) */
+            rec->iat_c = (float)A - 40.0f;
+            rec->valid_mask |= CAN_BIT_IAT;
+            st->iat_c = rec->iat_c;
+            st->can_valid_mask |= CAN_BIT_IAT;
+            break;
+        case 0x0E: /* Timing Advance (deg) */
+            rec->timing_deg = A * 0.5f - 64.0f;
+            rec->valid_mask |= CAN_BIT_TIMING;
+            st->timing_deg = rec->timing_deg;
+            st->can_valid_mask |= CAN_BIT_TIMING;
+            break;
+        case 0x05: /* Coolant (C) */
+            rec->coolant_c = (float)A - 40.0f;
+            rec->valid_mask |= CAN_BIT_COOLANT;
+            st->coolant_c = rec->coolant_c;
+            st->can_valid_mask |= CAN_BIT_COOLANT;
+            break;
+        case 0x42: /* Control Module Voltage (V) */
+            rec->ecu_v = ((A * 256.0f) + B) * 0.001f;
+            rec->valid_mask |= CAN_BIT_ECUV;
+            st->ecu_v = rec->ecu_v;
+            st->can_valid_mask |= CAN_BIT_ECUV;
+            break;
+        default:
+            break;
+    }
+}
+
+/* Standard VW PQ35 MED9.1 high-rate broadcast IDs (filtered out during TP 2.0 sniffing) */
+static bool is_vw_broadcast_id(uint32_t id) {
+    switch (id) {
+        case 0x280: case 0x284: case 0x288:
+        case 0x380: case 0x480: case 0x488:
+        case 0x580: case 0x588:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void can_task(void *arg) {
+    (void)arg;
+    mcp2515_t can = { 0 };
+    uint64_t last_retry_us = 0;
+    uint64_t rate_window_us = esp_timer_get_time();
+    uint32_t rx_count = 0;
+    uint32_t fast_idx = 0, slow_idx = 0, cycle = 0;
+    uint32_t tx_ok = 0, tx_busy = 0, rx_non_obd = 0;
+    uint32_t last_rx_id = 0;
+    uint8_t  seen_log_count = 0;
+    uint32_t seen_ids[16] = { 0 };
+    bool     pid_caps_queried = false;
+    uint32_t tp20_ecu_rx = 0;    /* Tester -> ECU dynamic CAN ID (from 0x201 reply) */
+    uint32_t tp20_tester_rx = 0; /* ECU -> Tester dynamic CAN ID (from 0x200/0x201) */
+    uint32_t tp20_count = 0;
+    const bool passive_mode = (CAN_LISTEN_ONLY != 0) || (CAN_SNIFF_TP20 != 0);
+    const bool use_tp20 = (CAN_USE_TP20 != 0) && !passive_mode;
+    tp20_session_t tp20 = { 0 };
+    uint32_t tp20_fail_streak = 0;
+    static const uint8_t TP20_GROUPS[3] = { 0x02, 0x73, 0x76 }; /* 002, 115, 118 */
+    uint32_t tp20_grp_idx = 0;
+    bool scan_pending = (CAN_TP20_SCAN_ALL != 0);
+    /* Zero-recompile trigger: holding GPIO1 LOW during startup requests a 001..255 ECU group scan
+     * (GPIO1 is configured once in app_main() before tasks start). */
+    if (!scan_pending && use_tp20 && gpio_get_level(BTN_MARK_GPIO) == 0) {
+        scan_pending = true;
+        ESP_LOGI(TAG, "GPIO1 held at boot — queued TP20 group scan (001..255)");
+    }
+
+    /* Stagger initial CAN probe slightly behind SD mount so both don't spike SPI3 at boot */
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    while (1) {
+        uint64_t now = esp_timer_get_time();
+        if (!can.ready) {
+            if (now - last_retry_us >= (uint64_t)SUBSYS_RETRY_MS * 1000ULL) {
+                last_retry_us = now;
+                if (mcp2515_init(&can, BUS_SPI_HOST, true) == ESP_OK) {
+                    /* Quick 10 ms silicon loopback self-test (verifies SPI + MCP2515 + divider) */
+                    mcp2515_loopback_selftest(&can);
+                    mcp2515_set_timing(&can, 0x00, 0x91, 0x01, passive_mode);
+                    pid_caps_queried = false;
+                    app_state_lock();
+                    s_state.can.state = SUBSYS_NO_DATA;
+                    snprintf(s_state.can.detail, 24,
+                             CAN_SNIFF_TP20 ? "SNIFF TP20" : (use_tp20 ? "TP20 INIT" : (CAN_LISTEN_ONLY ? "LISTEN 8MHZ" : "8MHZ WAIT BUS")));
+                    app_state_unlock();
+                } else {
+                    app_state_lock();
+                    s_state.can.state = SUBSYS_MISSING;
+                    snprintf(s_state.can.detail, 24, "NO MCP2515");
+                    s_state.can_hz = 0;
+                    app_state_unlock();
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        /* ---- Native VW TP 2.0 + Turbo Mode active polling (002, 115, 118) ---- */
+        if (use_tp20) {
+            if (!tp20.connected) {
+                if (tp20_open_engine(&can, &tp20, CAN_TP20_TURBO != 0)) {
+                    tp20_fail_streak = 0;
+                    app_state_lock();
+                    s_state.tp20_turbo = tp20.turbo_active;
+                    s_state.can.state = SUBSYS_OK;
+                    snprintf(s_state.can.detail, 24, tp20.turbo_active ? "TP20 TURBO" : "TP20 8MHZ");
+                    app_state_unlock();
+                } else {
+                    app_state_lock();
+                    s_state.can.state = SUBSYS_NO_DATA;
+                    snprintf(s_state.can.detail, 24, "TP20 WAIT ECU");
+                    app_state_unlock();
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                }
+                continue;
+            }
+
+            /* User-triggered one-shot ECU measuring-block scan (001..255) -> /sdcard/logs/SCAN_01.CSV */
+            if (scan_pending) {
+                scan_pending = false;
+                /* Pause periodic LOG_XXXX.CSV flushes during scan so SPI3 stays free for 4-frame TP20 replies;
+                 * IMU samples stay safely buffered in the 1.4 MB PSRAM ring buffer (~40 s headroom). */
+                app_sd_set_paused(true);
+                vTaskDelay(pdMS_TO_TICKS(50));
+                app_spi3_lock();
+                FILE *sf = fopen(SD_MOUNT_POINT "/logs/SCAN_01.CSV", "w");
+                if (sf) {
+                    fprintf(sf, "group,cells,c0_type,c0_a,c0_b,c0_val,c1_type,c1_a,c1_b,c1_val,c2_type,c2_a,c2_b,c2_val,c3_type,c3_a,c3_b,c3_val,extra_cells\n");
+                }
+                app_spi3_unlock();
+                uint32_t found = 0;
+                uint32_t miss_streak = 0;
+                ESP_LOGI(TAG, "Starting TP20 measuring-block scan (groups 001..255)...");
+                for (uint16_t g = 1; g <= 255; g++) {
+                    app_state_lock();
+                    s_state.can.state = SUBSYS_NO_DATA;
+                    snprintf(s_state.can.detail, 24, "SCAN %03u/255 (%lu)", g, (unsigned long)found);
+                    app_state_unlock();
+
+                    kwp_group_reply_t srep;
+                    bool got = tp20_read_group(&can, &tp20, (uint8_t)g, &srep);
+                    if (!got) {
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                        got = tp20_read_group(&can, &tp20, (uint8_t)g, &srep);
+                    }
+                    if (got && srep.cell_count > 0) {
+                        miss_streak = 0;
+                        found++;
+                        ESP_LOGI(TAG, "SCAN GRP %03u (%u cells): [0x%02X:%d,%d=%.2f] [0x%02X:%d,%d=%.2f] [0x%02X:%d,%d=%.2f] [0x%02X:%d,%d=%.2f]",
+                                 g, srep.cell_count,
+                                 srep.cells[0].type, srep.cells[0].a, srep.cells[0].b, srep.cells[0].value,
+                                 srep.cells[1].type, srep.cells[1].a, srep.cells[1].b, srep.cells[1].value,
+                                 srep.cells[2].type, srep.cells[2].a, srep.cells[2].b, srep.cells[2].value,
+                                 srep.cells[3].type, srep.cells[3].a, srep.cells[3].b, srep.cells[3].value);
+                        if (sf) {
+                            app_spi3_lock();
+                            fprintf(sf, "%03u,%u", g, srep.cell_count);
+                            for (int c = 0; c < 4; c++) {
+                                if (c < srep.cell_count) {
+                                    fprintf(sf, ",0x%02X,%u,%u,%.3f",
+                                            srep.cells[c].type, srep.cells[c].a, srep.cells[c].b, srep.cells[c].value);
+                                } else {
+                                    fprintf(sf, ",,,,");
+                                }
+                            }
+                            fprintf(sf, ",%u\n", srep.cell_count > 4 ? (srep.cell_count - 4) : 0);
+                            app_spi3_unlock();
+                        }
+                    } else if (++miss_streak >= 3) {
+                        ESP_LOGW(TAG, "SCAN TP20 lost @ grp %03u, reconnecting...", g);
+                        miss_streak = 0;
+                        if (!tp20_open_engine(&can, &tp20, CAN_TP20_TURBO != 0)) {
+                            vTaskDelay(pdMS_TO_TICKS(150));
+                        }
+                    }
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                }
+                if (sf) {
+                    app_spi3_lock();
+                    fflush(sf);
+                    fclose(sf);
+                    app_spi3_unlock();
+                    ESP_LOGI(TAG, "TP20 scan complete: %lu groups saved to /sdcard/logs/SCAN_01.CSV", (unsigned long)found);
+                } else {
+                    ESP_LOGI(TAG, "TP20 scan complete: %lu groups (SD not mounted — serial only)", (unsigned long)found);
+                }
+                app_sd_set_paused(false);
+                app_state_lock();
+                s_state.can.state = SUBSYS_OK;
+                snprintf(s_state.can.detail, 24, "SCAN DONE: %lu", (unsigned long)found);
+                app_state_unlock();
+            }
+
+            uint8_t grp = TP20_GROUPS[tp20_grp_idx++ % 3];
+            kwp_group_reply_t rep;
+            if (tp20_read_group(&can, &tp20, grp, &rep) && rep.cell_count >= 4) {
+                tp20_fail_streak = 0;
+                rx_count++;
+                uint64_t ts = esp_timer_get_time();
+                log_record_t rec = { .t_us = ts, .type = REC_CAN };
+
+                app_state_lock();
+                s_state.can_last_us = ts;
+                s_state.can.state = SUBSYS_OK;
+                s_state.tp20_turbo = tp20.turbo_active;
+                /* Cell 0 on 002/115/118 is always RPM */
+                rec.rpm = rep.cells[0].value;
+                rec.valid_mask |= CAN_BIT_RPM;
+                s_state.rpm = rec.rpm;
+                s_state.can_valid_mask |= CAN_BIT_RPM;
+
+                if (grp == 0x02) {
+                    s_state.load_pct = rep.cells[1].value;
+                    s_state.inj_ms = rep.cells[2].value;
+                    rec.maf_gs = rep.cells[3].value;
+                    rec.valid_mask |= CAN_BIT_MAF;
+                    s_state.maf_gs = rec.maf_gs;
+                    s_state.can_valid_mask |= CAN_BIT_MAF;
+                } else if (grp == 0x73) {
+                    s_state.load_pct = rep.cells[1].value;
+                    s_state.spec_boost_mbar = rep.cells[2].value;
+                    float act_mbar = rep.cells[3].value;
+                    rec.map_kpa = act_mbar * 0.1f;
+                    rec.valid_mask |= CAN_BIT_MAP;
+                    s_state.map_kpa = rec.map_kpa;
+                    s_state.boost_psi = (rec.map_kpa - AMBIENT_PRESSURE_KPA) * 0.1450377f;
+                    s_state.can_valid_mask |= CAN_BIT_MAP;
+                } else if (grp == 0x76) {
+                    rec.iat_c = rep.cells[1].value;
+                    rec.valid_mask |= CAN_BIT_IAT;
+                    s_state.iat_c = rec.iat_c;
+                    s_state.can_valid_mask |= CAN_BIT_IAT;
+                    s_state.n75_pct = rep.cells[2].value;
+                    float act_mbar = rep.cells[3].value;
+                    rec.map_kpa = act_mbar * 0.1f;
+                    rec.valid_mask |= CAN_BIT_MAP;
+                    s_state.map_kpa = rec.map_kpa;
+                    s_state.boost_psi = (rec.map_kpa - AMBIENT_PRESSURE_KPA) * 0.1450377f;
+                    s_state.can_valid_mask |= CAN_BIT_MAP;
+                }
+                app_state_unlock();
+                log_ring_push(&rec);
+            } else if (++tp20_fail_streak >= 5) {
+                ESP_LOGW(TAG, "TP20 session lost, reconnecting...");
+                tp20.connected = false;
+                app_state_lock();
+                s_state.can.state = SUBSYS_NO_DATA;
+                snprintf(s_state.can.detail, 24, "TP20 RECONN");
+                app_state_unlock();
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
+
+            now = esp_timer_get_time();
+            if (now - rate_window_us >= 1000000ULL) {
+                uint8_t eflg = 0, tec = 0, rec_e = 0, txb0 = 0, canstat = 0;
+                mcp2515_read_errors(&can, &eflg, &tec, &rec_e, &txb0, &canstat);
+                telemetry_snapshot_t snap;
+                app_state_get(&snap);
+                ESP_LOGI(TAG, "LIVE TP20%s: RPM=%.0f LOAD=%.1f%% SPEC=%.0fmbar ACT=%.0fmbar(%+.1fPSI) MAF=%.2fg/s INJ=%.2fms IAT=%.1fC N75=%.1f%% | IMU=%luHZ SD=%luKB DRP=%lu GRP=%luHZ E=%02X",
+                         snap.tp20_turbo ? "[TURBO]" : "",
+                         snap.rpm, snap.load_pct, snap.spec_boost_mbar, snap.map_kpa * 10.0f, snap.boost_psi,
+                         snap.maf_gs, snap.inj_ms, snap.iat_c, snap.n75_pct,
+                         (unsigned long)snap.imu_hz, (unsigned long)(snap.sd_bytes_written / 1024),
+                         (unsigned long)snap.ring_drops, (unsigned long)rx_count, eflg);
+                app_state_lock();
+                s_state.can_hz = rx_count;
+                s_state.can_eflg = eflg;
+                s_state.can_tec = tec;
+                s_state.can_rec = rec_e;
+                app_state_unlock();
+                rx_count = 0;
+                rate_window_us = now;
+            }
+            continue;
+        }
+
+        /* Send next OBD-II request unless passive/sniffer mode */
+        if (!passive_mode) {
+            uint8_t pid;
+            if (!pid_caps_queried && cycle < 3) {
+                static const uint8_t CAPS_PIDS[3] = { 0x00, 0x20, 0x40 };
+                pid = CAPS_PIDS[cycle];
+                if (cycle == 2) pid_caps_queried = true;
+            } else if ((cycle % 10) == 9) {
+                pid = SLOW_PIDS[slow_idx++ % (sizeof(SLOW_PIDS) / sizeof(SLOW_PIDS[0]))];
+            } else {
+                pid = FAST_PIDS[fast_idx++ % (sizeof(FAST_PIDS) / sizeof(FAST_PIDS[0]))];
+            }
+            /* Query supported PIDs on 0x7E0; alternate 0x7DF/0x7E0 thereafter */
+            uint32_t tx_id = (!pid_caps_queried || (cycle & 1)) ? 0x7E0 : 0x7DF;
+            cycle++;
+            can_frame_t req = {
+                .id = tx_id,
+                .dlc = 8,
+                .data = { 0x02, 0x01, pid, 0x00, 0x00, 0x00, 0x00, 0x00 },
+            };
+            if (mcp2515_send_frame(&can, &req) == ESP_OK) tx_ok++;
+            else tx_busy++;
+        }
+
+        /* Drain incoming frames for up to 20 ms */
+        uint64_t deadline = esp_timer_get_time() + 20000ULL;
+        while (esp_timer_get_time() < deadline) {
+            can_frame_t f;
+            if (mcp2515_read_frame(&can, &f)) {
+                rx_count++;
+                uint64_t ts = esp_timer_get_time();
+                if (f.id >= 0x7E8 && f.id <= 0x7EF) {
+                    /* Log supported-PID bitmask replies (0x00, 0x20, 0x40) once cleanly */
+                    if (f.dlc >= 7 && f.data[1] == 0x41 && (f.data[2] == 0x00 || f.data[2] == 0x20 || f.data[2] == 0x40)) {
+                        ESP_LOGI(TAG, "OBD CAPS 0x%03lX PID 0x%02X: %02X %02X %02X %02X",
+                                 (unsigned long)f.id, f.data[2],
+                                 f.data[3], f.data[4], f.data[5], f.data[6]);
+                    }
+                    log_record_t rec = { .t_us = ts, .type = REC_CAN };
+                    app_state_lock();
+                    decode_obd_pid(&f, &rec, &s_state);
+                    s_state.can_last_us = ts;
+                    s_state.can.state = SUBSYS_OK;
+                    snprintf(s_state.can.detail, 24, "OBD OK 8MHZ");
+                    app_state_unlock();
+                    if (rec.valid_mask) log_ring_push(&rec);
+                } else {
+                    /* VW TP 2.0 channel setup detection (0x200 req, 0x201..0x20F ECU reply) */
+                    bool is_tp20_setup = (f.id == 0x200) || (f.id >= 0x201 && f.id <= 0x20F);
+                    bool is_tp20_dyn = (tp20_ecu_rx && f.id == tp20_ecu_rx) ||
+                                       (tp20_tester_rx && f.id == tp20_tester_rx);
+
+                    if (is_tp20_setup && f.dlc >= 7 && f.data[1] == 0xD0) {
+                        uint32_t rxid = (uint32_t)f.data[2] | ((uint32_t)(f.data[3] & 0x07) << 8);
+                        uint32_t txid = (uint32_t)f.data[4] | ((uint32_t)(f.data[5] & 0x07) << 8);
+                        tp20_tester_rx = rxid;
+                        tp20_ecu_rx = txid;
+                        ESP_LOGI(TAG, "TP20 SETUP 0x%03lX: dest=0x%02X tester_rx=0x%03lX ecu_rx=0x%03lX app=0x%02X",
+                                 (unsigned long)f.id, f.data[0],
+                                 (unsigned long)tp20_tester_rx, (unsigned long)tp20_ecu_rx, f.data[6]);
+#if CAN_SNIFF_TP20
+                        mcp2515_set_tp20_dyn_filters(&can, tp20_tester_rx, tp20_ecu_rx, true);
+#endif
+                    }
+
+                    if (is_tp20_setup || is_tp20_dyn || (CAN_SNIFF_TP20 && !is_vw_broadcast_id(f.id))) {
+                        tp20_count++;
+                        ESP_LOGI(TAG, "TP20 %s 0x%03lX [%u]: %02X %02X %02X %02X %02X %02X %02X %02X",
+                                 (f.id == tp20_ecu_rx || f.id == 0x200) ? "TX->" : "<-RX",
+                                 (unsigned long)f.id, f.dlc,
+                                 f.data[0], f.data[1], f.data[2], f.data[3],
+                                 f.data[4], f.data[5], f.data[6], f.data[7]);
+                        log_record_t tr = { .t_us = ts, .type = REC_TP20, .can_id = f.id, .can_dlc = f.dlc };
+                        memcpy(tr.can_data, f.data, f.dlc);
+                        log_ring_push(&tr);
+                        if (CAN_SNIFF_TP20) {
+                            app_state_lock();
+                            s_state.can.state = SUBSYS_OK;
+                            s_state.can_last_us = ts;
+                            snprintf(s_state.can.detail, 24, "TP20:%lu 0x%03lX", (unsigned long)tp20_count, (unsigned long)f.id);
+                            app_state_unlock();
+                        }
+                    } else if (!is_vw_broadcast_id(f.id)) {
+                        rx_non_obd++;
+                        last_rx_id = f.id;
+                        bool seen = false;
+                        for (uint8_t i = 0; i < seen_log_count; i++) {
+                            if (seen_ids[i] == f.id) { seen = true; break; }
+                        }
+                        if (!seen && seen_log_count < 16) {
+                            seen_ids[seen_log_count++] = f.id;
+                            ESP_LOGI(TAG, "CAN RX ID=0x%03lX dlc=%u data=[%02X %02X %02X %02X %02X %02X %02X %02X]",
+                                     (unsigned long)f.id, f.dlc,
+                                     f.data[0], f.data[1], f.data[2], f.data[3],
+                                     f.data[4], f.data[5], f.data[6], f.data[7]);
+                        }
+                    } else {
+                        rx_non_obd++;
+                        last_rx_id = f.id;
+                    }
+                }
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(2));
+            }
+        }
+
+        now = esp_timer_get_time();
+        if (now - rate_window_us >= 1000000ULL) {
+            uint8_t eflg = 0, tec = 0, rec_e = 0, txb0 = 0, canstat = 0;
+            mcp2515_read_errors(&can, &eflg, &tec, &rec_e, &txb0, &canstat);
+            if (s_state.can.state == SUBSYS_OK && !CAN_SNIFF_TP20) {
+                telemetry_snapshot_t snap;
+                app_state_get(&snap);
+                ESP_LOGI(TAG, "LIVE OBD [0x%03X]: RPM=%.0f SPD=%.1fkm/h MAP=%.1fkPa(%+.1fPSI) MAF=%.2fg/s THR=%.1f%% PED=%.1f%% IAT=%.0fC TIM=%.1f CLT=%.0fC V=%.2f | IMU=%luHZ SD=%luKB DRP=%lu CAN=%luHZ E=%02X",
+                         snap.can_valid_mask, snap.rpm, snap.speed_kph, snap.map_kpa, snap.boost_psi,
+                         snap.maf_gs, snap.thr_pct, snap.pedal_pct, snap.iat_c, snap.timing_deg,
+                         snap.coolant_c, snap.ecu_v,
+                         (unsigned long)snap.imu_hz, (unsigned long)(snap.sd_bytes_written / 1024),
+                         (unsigned long)snap.ring_drops, (unsigned long)rx_count, eflg);
+            } else {
+                ESP_LOGI(TAG, "CAN DIAG: stat=0x%02X txb0=0x%02X eflg=0x%02X tec=%u rec=%u tx=%lu busy=%lu rx=%lu (nonOBD=%lu tp20=%lu last=0x%03lX)",
+                         canstat, txb0, eflg, tec, rec_e,
+                         (unsigned long)tx_ok, (unsigned long)tx_busy,
+                         (unsigned long)rx_count, (unsigned long)rx_non_obd,
+                         (unsigned long)tp20_count, (unsigned long)last_rx_id);
+            }
+            app_state_lock();
+            s_state.can_hz = rx_count;
+            s_state.can_eflg = eflg;
+            s_state.can_tec = tec;
+            s_state.can_rec = rec_e;
+            if (s_state.can.state == SUBSYS_NO_DATA && rx_non_obd == 0) {
+                snprintf(s_state.can.detail, 24, "T:%u R:%u TX:%02X", tec, rec_e, txb0);
+            }
+            if (now - s_state.can_last_us > 2000000ULL && s_state.can.state == SUBSYS_OK) {
+                s_state.can.state = SUBSYS_NO_DATA;
+                snprintf(s_state.can.detail, 24, "NO OBD RESP");
+            }
+            app_state_unlock();
+            rx_count = 0;
+            tx_ok = 0;
+            tx_busy = 0;
+            rate_window_us = now;
+        }
+    }
+}
+
+/* ---- Button task: short press = cycle page, long press (>=600 ms) = sync mark ---- */
+static void button_task(void *arg) {
+    (void)arg;
+    bool prev_down = false;
+    uint64_t down_us = 0;
+    bool long_fired = false;
+
+    while (1) {
+        bool down = (gpio_get_level(BTN_MARK_GPIO) == 0);
+        uint64_t now = esp_timer_get_time();
+        if (down && !prev_down) {
+            down_us = now;
+            long_fired = false;
+        } else if (down && !long_fired && (now - down_us) >= 600000ULL) {
+            long_fired = true;
+            app_trigger_sync_mark();
+        } else if (!down && prev_down && !long_fired && (now - down_us) >= 30000ULL) {
+            app_state_lock();
+            s_state.page = (uint8_t)((s_state.page + 1) % 3);
+            app_state_unlock();
+        }
+        prev_down = down;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+void app_main(void) {
+    s_state_mux = xSemaphoreCreateMutex();
+    s_spi3_mux = xSemaphoreCreateMutex();
+    memset(&s_state, 0, sizeof(s_state));
+    s_state.boot_us = esp_timer_get_time();
+    s_state.gps.state = SUBSYS_STAGE1_NONE;
+    snprintf(s_state.gps.detail, 24, "NONE (STG1)");
+    s_state.disp.state = SUBSYS_INIT;
+    s_state.imu.state  = SUBSYS_INIT;
+    s_state.can.state  = SUBSYS_INIT;
+    s_state.sd.state   = SUBSYS_INIT;
+
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+
+    /* Allocate ring buffer in Octal PSRAM (fallback cleanly to SRAM) */
+    size_t psram_bytes = LOG_RING_CAP_PSRAM * sizeof(log_record_t);
+    s_ring = (log_record_t *)heap_caps_malloc(psram_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_ring) {
+        s_ring_cap = LOG_RING_CAP_PSRAM;
+        s_state.psram_active = true;
+        ESP_LOGI(TAG, "Ring buffer: %lu recs (%u KB) in Octal PSRAM",
+                 (unsigned long)s_ring_cap, (unsigned)(psram_bytes / 1024));
+    } else {
+        size_t sram_bytes = LOG_RING_CAP_SRAM * sizeof(log_record_t);
+        s_ring = (log_record_t *)heap_caps_malloc(sram_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_ring_cap = s_ring ? LOG_RING_CAP_SRAM : 0;
+        s_state.psram_active = false;
+        ESP_LOGW(TAG, "PSRAM unavailable; fallback ring buffer: %lu recs in internal SRAM",
+                 (unsigned long)s_ring_cap);
+    }
+
+    /* Drive all SPI CS lines HIGH BEFORE initializing shared buses */
+    gpio_config_t cs_io = {
+        .pin_bit_mask = (1ULL << DISP_CS_GPIO) | (1ULL << CAN_CS_GPIO) | (1ULL << SD_CS_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&cs_io);
+    gpio_set_level(DISP_CS_GPIO, 1);
+    gpio_set_level(CAN_CS_GPIO, 1);
+    gpio_set_level(SD_CS_GPIO, 1);
+
+    /* Configure BTN_MARK_GPIO once before spawning tasks */
+    gpio_config_t btn_io = {
+        .pin_bit_mask = (1ULL << BTN_MARK_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&btn_io);
+
+    /* Init SPI2 (FSPI): Display (write-only unless SD_USE_SHARED_SPI2=1) */
+    spi_bus_config_t disp_bus = {
+        .mosi_io_num = DISP_MOSI_GPIO,
+        .miso_io_num = SD_USE_SHARED_SPI2 ? BUS_MISO_GPIO : -1,
+        .sclk_io_num = DISP_SCLK_GPIO,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 4096,
+    };
+    spi_bus_initialize(DISP_SPI_HOST, &disp_bus, SPI_DMA_CH_AUTO);
+
+    if (ssd1351_init(DISP_SPI_HOST) == ESP_OK) {
+        s_state.disp.state = SUBSYS_OK;
+        snprintf(s_state.disp.detail, 24, "SSD1351 128x128");
+    } else {
+        s_state.disp.state = SUBSYS_ERROR;
+        snprintf(s_state.disp.detail, 24, "SPI2 INIT ERR");
+    }
+
+    /* Init SPI3 (HSPI): MCP2515 (+ SD unless SD_USE_SHARED_SPI2=1) */
+    spi_bus_config_t bus3 = {
+        .mosi_io_num = BUS_MOSI_GPIO,
+        .miso_io_num = BUS_MISO_GPIO,
+        .sclk_io_num = BUS_SCLK_GPIO,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 4096,
+    };
+    spi_bus_initialize(BUS_SPI_HOST, &bus3, SPI_DMA_CH_AUTO);
+
+    /* Init I2C0: ADXL345 */
+    i2c_master_bus_handle_t i2c_bus = NULL;
+    i2c_master_bus_config_t i2c_cfg = {
+        .i2c_port = IMU_I2C_PORT,
+        .sda_io_num = IMU_I2C_SDA_GPIO,
+        .scl_io_num = IMU_I2C_SCL_GPIO,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    if (i2c_new_master_bus(&i2c_cfg, &i2c_bus) != ESP_OK) {
+        ESP_LOGW(TAG, "I2C0 bus init failed — ADXL345 disabled");
+        i2c_bus = NULL;
+    }
+
+    ESP_LOGI(TAG, "Mk5 GLI Logger %s booted (" LOGGER_PWR_LABEL ", MCP2515 8MHz, SSD1351)", LOGGER_FW_VERSION);
+
+    spi_host_device_t sd_host = SD_USE_SHARED_SPI2 ? DISP_SPI_HOST : BUS_SPI_HOST;
+
+    /* Core 1: real-time acquisition (8192 stack gives FATFS headroom for on-demand SCAN_01.CSV) */
+    xTaskCreatePinnedToCore(imu_task, "imu_task", 4096, i2c_bus, 6, NULL, 1);
+    xTaskCreatePinnedToCore(can_task, "can_task", 8192, NULL,    5, NULL, 1);
+    xTaskCreatePinnedToCore(button_task, "btn_task", 2048, NULL, 4, NULL, 1);
+
+    /* Core 0: SD flush & 128x128 OLED rendering */
+    xTaskCreatePinnedToCore(sd_logger_task, "sd_task", 8192, (void *)(uintptr_t)sd_host, 4, NULL, 0);
+    xTaskCreatePinnedToCore(ssd1351_task,   "disp_task", 4096, NULL, 3, NULL, 0);
+}

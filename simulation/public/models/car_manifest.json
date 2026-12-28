@@ -1,0 +1,209 @@
+{
+  "sourceBlend": "GLI Model7.blend",
+  "modelFile": "gli_car.glb",
+  "exportedAt": 1798443568,
+  "scaleFactor": 0.668285,
+  "coordinateSystem": {
+    "forward": "+Z",
+    "up": "+Y",
+    "left": "+X"
+  },
+  "dimensionsMeters": {
+    "width": 2.0021,
+    "length": 4.751,
+    "height": 1.4148,
+    "wheelbase": 2.578,
+    "frontTrack": 1.4888,
+    "rearTrack": 1.4888,
+    "wheelRadius": 0.3083,
+    "tireWidth": 0.2147,
+    "groundClearance": 0.1046
+  },
+  "wheels": {
+    "Wheel_FL": {
+      "position": [
+        0.74438,
+        0.30866,
+        1.289
+      ],
+      "mountQuaternion": [
+        1.8e-05,
+        -0.004476,
+        -0.003981,
+        0.999982
+      ],
+      "radius": 0.3083,
+      "width": 0.21469,
+      "runoutMm": 0.3,
+      "isFront": true,
+      "isLeft": true
+    },
+    "Wheel_FR": {
+      "position": [
+        -0.74438,
+        0.30866,
+        1.289
+      ],
+      "mountQuaternion": [
+        1.8e-05,
+        0.004476,
+        0.003981,
+        0.999982
+      ],
+      "radius": 0.3083,
+      "width": 0.21464,
+      "runoutMm": 0.3,
+      "isFront": true,
+      "isLeft": false
+    },
+    "Wheel_RL": {
+      "position": [
+        0.74438,
+        0.30926,
+        -1.289
+      ],
+      "mountQuaternion": [
+        0.0,
+        -0.0,
+        -0.002372,
+        0.999997
+      ],
+      "radius": 0.3083,
+      "width": 0.21469,
+      "runoutMm": 0.3,
+      "isFront": false,
+      "isLeft": true
+    },
+    "Wheel_RR": {
+      "position": [
+        -0.74438,
+        0.30926,
+        -1.289
+      ],
+      "mountQuaternion": [
+        0.0,
+        0.0,
+        0.002372,
+        0.999997
+      ],
+      "radius": 0.3083,
+      "width": 0.21463,
+      "runoutMm": 0.3,
+      "isFront": false,
+      "isLeft": false
+    }
+  },
+  "stats": {
+    "rawTriangles": 2496865,
+    "exportedTriangles": 816261,
+    "meshCount": 179,
+    "highRes": false,
+    "categories": {
+      "exterior": {
+        "meshCount": 37,
+        "rawTriangles": 678532,
+        "exportedTriangles": 351762
+      },
+      "interior": {
+        "meshCount": 33,
+        "rawTriangles": 424082,
+        "exportedTriangles": 191036
+      },
+      "interiorDetail": {
+        "meshCount": 6,
+        "rawTriangles": 77493,
+        "exportedTriangles": 18202
+      },
+      "exhaust": {
+        "meshCount": 6,
+        "rawTriangles": 39384,
+        "exportedTriangles": 35428
+      },
+      "engine": {
+        "meshCount": 15,
+        "rawTriangles": 277272,
+        "exportedTriangles": 69496
+      },
+      "underbody": {
+        "meshCount": 76,
+        "rawTriangles": 245870,
+        "exportedTriangles": 72074
+      },
+      "wheels": {
+        "meshCount": 4,
+        "rawTriangles": 754128,
+        "exportedTriangles": 78159
+      }
+    }
+  },
+  "hood": {
+    "pivot": [
+      0.0,
+      0.92228,
+      1.26647
+    ],
+    "openOffset": [
+      0.0,
+      0.0,
+      -0.0
+    ],
+    "openAngleDeg": 0.0
+  },
+  "steeringWheel": {
+    "position": [
+      0.34581,
+      0.86956,
+      0.39673
+    ],
+    "mountQuaternion": [
+      0.157776,
+      0.696357,
+      0.154712,
+      0.68283
+    ]
+  },
+  "interior": {
+    "driverEyePosition": [
+      0.35983,
+      1.12924,
+      -0.1158
+    ],
+    "driverEyePitchRad": -0.1597
+  },
+  "engineAnimation": {
+    "strokeMeters": 0.09463,
+    "crankRadiusMeters": 0.04731,
+    "conrodLengthMeters": 0.144,
+    "camGearRatio": 0.5
+  },
+  "clusterNeedles": {
+    "rpm": {
+      "nodeName": "ClusterRpmNeedle",
+      "position": [
+        0.44001,
+        0.85872,
+        0.68509
+      ],
+      "mountQuaternion": [
+        0.122937,
+        0.688181,
+        0.125746,
+        0.703905
+      ]
+    },
+    "speed": {
+      "nodeName": "ClusterSpeedNeedle",
+      "position": [
+        0.25049,
+        0.85805,
+        0.68056
+      ],
+      "mountQuaternion": [
+        0.122937,
+        0.688181,
+        0.125746,
+        0.703905
+      ]
+    }
+  }
+}
