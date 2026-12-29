@@ -74,17 +74,10 @@ export interface CarManifest {
   };
 }
 
-export interface ReplayBookmark {
-  label: string;
-  startSec: number;
-  endSec: number;
-  summary: string;
-}
-
 export interface CalibratedProfile {
   vehicle: string;
   transmission: string;
-  sourceCsv: string;
+  sourceCsv?: string;
   sampleCount: number;
   durationSeconds: number;
   distanceKm: number;
@@ -135,7 +128,6 @@ export interface CalibratedProfile {
     maxSpeedMph: number;
     roadVertRmsMs2: number;
   };
-  bookmarks: ReplayBookmark[];
 }
 
 export interface WheelSpec {

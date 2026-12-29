@@ -61,7 +61,7 @@ One JSON object per line, UTF-8, human-readable, git-diff friendly. No large bin
   "sigma": 2.15,
   "unit": "deg/G",
   "scope": "chassis",
-  "source": "viofo_a329s_2026_1127_113506",
+  "source": "dashcam_session_a",
   "observed_date": "2026-11-27",
   "context": {
     "tire_profile": "continental_sportcontact_225_45r17",
@@ -99,7 +99,7 @@ One JSON object per line, UTF-8, human-readable, git-diff friendly. No large bin
   - `225/45R17` theoretical unloaded radius (`0.31715 m`) with realistic loaded deflection note (`~2.0%`)
   - `bpy_calibrated_profile.json` per-gear `kRpmPerMs` (gears 1–6; gear 1 flagged `clutch_slip_possible` and widened `sigma` or excluded)
   - `bpy_calibrated_profile.json` ambient pressure (`910 mbar`), elevation (`860 m`), `peakBoostPsi`, `peakMafGs`, `peakTorqueNm`, `shiftDurationS`, `boostSpoolRate`, `roadVertRmsMs2`
-  - `2026_1127_113506` dashcam turn roll gradients (Turns 1, 2, 3 — Turn 1 left active or soft-flagged to demonstrate automatic `soft_l1` outlier detection & `|z| > 2.5` reporting)
+  - `dashcam_session_a` dashcam turn roll gradients (Turns 1, 2, 3 — Turn 1 left active or soft-flagged to demonstrate automatic `soft_l1` outlier detection & `|z| > 2.5` reporting)
 
 ---
 
@@ -245,7 +245,7 @@ python3 tools/fit_vehicle_truth.py --dry-run --diff
 python3 tools/fit_vehicle_truth.py --seed-defaults
 
 # 4. Ingest a processed Viofo A329S dashcam directory (turns / residual stats)
-python3 tools/fit_vehicle_truth.py --ingest-dashcam tmp/dashcam/2026_1127_113506/processed
+python3 tools/fit_vehicle_truth.py --ingest-dashcam tmp/dashcam/dashcam_session_a/processed
 
 # 5. Ingest a future measurement JSON or CSV session file (CAT scale, ballast, coastdown, skidpad)
 python3 tools/fit_vehicle_truth.py --ingest-file data/sessions/cat_scale_2027_01.json

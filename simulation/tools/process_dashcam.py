@@ -8,8 +8,8 @@ into an open, tool-friendly, human-readable sidecar bundle:
     contact_sheet.jpg   # 3-row synchronized visual QA strip (F / I / R)
 
 Usage:
-    python3 tools/process_dashcam.py --trio-dir tmp/dashcam/2026_1127_113506
-    python3 tools/process_dashcam.py --trio-dir tmp/dashcam/2026_1127_113506 --no-ocr
+    python3 tools/process_dashcam.py --trio-dir tmp/dashcam/dashcam_session_a
+    python3 tools/process_dashcam.py --trio-dir tmp/dashcam/dashcam_session_a --no-ocr
 """
 
 from __future__ import annotations

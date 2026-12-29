@@ -20,8 +20,6 @@ export interface EdgeActions {
   cycleCamera: boolean;
   resetCar: boolean;
   toggleLights: boolean;
-  toggleMode: boolean;
-  toggleReplayPlay: boolean;
   cycleTrack: boolean;
   resetCamera: boolean;
   toggleMute: boolean;
@@ -275,8 +273,6 @@ export class InputController {
     cycleCamera: false,
     resetCar: false,
     toggleLights: false,
-    toggleMode: false,
-    toggleReplayPlay: false,
     cycleTrack: false,
     resetCamera: false,
     toggleMute: false,
@@ -332,8 +328,6 @@ export class InputController {
       if (code === 'KeyC') this.pending.cycleCamera = true;
       if (code === 'KeyR') this.pending.resetCar = true;
       if (code === 'KeyH') this.pending.toggleLights = true;
-      if (code === 'KeyT') this.pending.toggleMode = true;
-      if (code === 'Space') this.pending.toggleReplayPlay = true;
       if (code === 'KeyL') this.pending.cycleTrack = true;
       if (code === 'KeyV') this.pending.resetCamera = true;
       if (code === 'KeyN') this.pending.toggleMute = true;
@@ -449,8 +443,6 @@ export class InputController {
     this.pending.cycleCamera = false;
     this.pending.resetCar = false;
     this.pending.toggleLights = false;
-    this.pending.toggleMode = false;
-    this.pending.toggleReplayPlay = false;
     this.pending.cycleTrack = false;
     this.pending.resetCamera = false;
     this.pending.toggleMute = false;
@@ -517,7 +509,6 @@ export class InputController {
 
       if (pad.mapping === 'standard') {
         padHandbrake = isPressed(0) || isPressed(1) ? 1 : 0; // A / B
-        if (justPressed(0)) this.pending.toggleReplayPlay = true;
         if (justPressed(4)) this.pending.shiftDown = true; // LB / L1
         if (justPressed(5)) this.pending.shiftUp = true; // RB / R1
         if (justPressed(2)) this.pending.toggleAuto = true; // X / Square
@@ -525,7 +516,6 @@ export class InputController {
         if (justPressed(9)) this.pending.resetCar = true; // Start / Options
         if (justPressed(11)) this.pending.resetCamera = true; // R3
         if (justPressed(12)) this.pending.toggleLights = true; // D-pad Up
-        if (justPressed(14)) this.pending.toggleMode = true; // D-pad Left
         if (justPressed(15)) this.pending.cycleTrack = true; // D-pad Right
       } else {
         padHandbrake = isPressed(0) ? 1 : 0;

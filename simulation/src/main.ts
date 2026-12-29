@@ -17,11 +17,11 @@ import { TestTrack } from './world/TestTrack.ts';
 import { BankedTrack } from './world/BankedTrack.ts';
 import { MountainTrack } from './world/MountainTrack.ts';
 import { InfiniteWorld } from './world/InfiniteWorld.ts';
-import { TelemetryReplay } from './replay/TelemetryReplay.ts';
 import { CameraRig } from './camera/CameraRig.ts';
 import { InputController, type GamepadPedalMode } from './input/InputController.ts';
 import { SoundEngine } from './audio/SoundEngine.ts';
 import { Hud } from './ui/Hud.ts';
+import { TuningScreen } from './ui/TuningScreen.ts';
 import { assetUrl } from './utils/assets.ts';
 import {
   applySavedParams,
@@ -34,7 +34,6 @@ import {
 } from './utils/ConfigStore.ts';
 import { isMobileDevice, isPortrait, isTouchCapable, requestLandscapeFullscreen } from './utils/mobile.ts';
 
-type AppMode = 'drive' | 'replay';
 type TrackId = 'proving' | 'banked' | 'mountain' | 'infinite';
 const TRACK_ORDER: TrackId[] = ['proving', 'banked', 'mountain', 'infinite'];
 const FIXED_DT = 1 / 120;
@@ -99,8 +98,6 @@ async function main(): Promise<void> {
 
   const dynamics = new VehicleDynamics(cfg);
   dynamics.powertrain.syncTransmissionConfig();
-  const replay = new TelemetryReplay(cfg);
-  scene.add(replay.group);
 
   const carModel = new CarModel();
   const glbUrl = assetUrl(
@@ -118,13 +115,10 @@ async function main(): Promise<void> {
   hud.setCalibrated(profile !== null);
   hud.setSoundState(sound.isUnlocked(), sound.isMuted());
 
-  let appMode: AppMode = 'drive';
   let activeTrack: TrackId = 'proving';
-  let replayLoading = false;
 
   hud.setCameraLabel(cameraRig.mode);
   hud.setLightsOn(carModel.areHeadlightsOn());
-  hud.setAppMode(appMode);
   hud.setTrackLabel(activeTrack, true);
 
   function resetCarOnActiveTrack(): void {
@@ -152,15 +146,13 @@ async function main(): Promise<void> {
   }
 
   function applyTrackVisibility(): void {
-    const inDrive = appMode === 'drive';
-    provingGround.group.visible = inDrive && activeTrack === 'proving';
-    bankedTrack.group.visible = inDrive && activeTrack === 'banked';
-    mountainTrack.group.visible = inDrive && activeTrack === 'mountain';
-    infiniteWorld.group.visible = inDrive && activeTrack === 'infinite';
-    replay.group.visible = !inDrive;
+    provingGround.group.visible = activeTrack === 'proving';
+    bankedTrack.group.visible = activeTrack === 'banked';
+    mountainTrack.group.visible = activeTrack === 'mountain';
+    infiniteWorld.group.visible = activeTrack === 'infinite';
 
     // Extend camera clip & soften alpine haze on Mountain Pass & Infinite Open World
-    const isOpenVista = inDrive && (activeTrack === 'mountain' || activeTrack === 'infinite');
+    const isOpenVista = activeTrack === 'mountain' || activeTrack === 'infinite';
     camera.far = isOpenVista ? 1900 : 1000;
     camera.updateProjectionMatrix();
     if (scene.fog instanceof THREE.FogExp2) {
@@ -171,53 +163,15 @@ async function main(): Promise<void> {
         activeTrack === 'infinite' ? 0.0009 : isOpenVista ? 0.00095 : 0.0018;
     }
 
-    hud.setTrackLabel(activeTrack, inDrive);
+    hud.setTrackLabel(activeTrack, true);
   }
 
   function toggleTrack(): void {
-    if (appMode !== 'drive') return;
     const idx = TRACK_ORDER.indexOf(activeTrack);
     activeTrack = TRACK_ORDER[(idx + 1) % TRACK_ORDER.length];
     applyTrackVisibility();
     resetCarOnActiveTrack();
   }
-
-  async function toggleAppMode(): Promise<void> {
-    if (appMode === 'drive') {
-      if (!replay.isLoaded()) {
-        if (replayLoading) return;
-        replayLoading = true;
-        loadingOverlay.classList.remove('hidden');
-        setProgress(35, 'Loading real VCDS + IMU + GPS drive log…');
-        try {
-          const ds = await replay.load(assetUrl('data/real_drive_replay.json'));
-          hud.populateBookmarks(ds.bookmarks, ds.durationSeconds);
-          setProgress(100, 'Ready');
-        } catch (err) {
-          console.error('Could not load replay log:', err);
-          loadingOverlay.classList.add('hidden');
-          replayLoading = false;
-          return;
-        }
-        loadingOverlay.classList.add('hidden');
-        replayLoading = false;
-      }
-      appMode = 'replay';
-      hud.setAppMode('replay');
-      applyTrackVisibility();
-      const t = replay.step(0);
-      if (t) cameraRig.snapBehind(t.x, t.y, t.z, t.yaw);
-    } else {
-      appMode = 'drive';
-      hud.setAppMode('drive');
-      applyTrackVisibility();
-      cameraRig.snapBehind(dynamics.x, dynamics.y, dynamics.z, dynamics.yaw);
-    }
-  }
-
-  hud.wireModeToggle(() => {
-    void toggleAppMode();
-  });
 
   hud.wireTrackToggle(() => {
     toggleTrack();
@@ -256,6 +210,8 @@ async function main(): Promise<void> {
       ? Math.max(45, Math.min(110, Math.round(storedCfg.cockpitFovDeg)))
       : 68;
   cameraRig.setCockpitFov(activeCockpitFovDeg);
+  let activeInvertCameraLook = Boolean(storedCfg?.invertCameraLook);
+  cameraRig.setInvertLook(activeInvertCameraLook);
   let activeAdvancedOpen = Boolean(storedCfg?.advancedOpen);
   let saveTimer: number | null = null;
 
@@ -268,6 +224,7 @@ async function main(): Promise<void> {
     gamepadPedalMode: activePadMode,
     touchSteerMode: activeTouchSteerMode,
     cockpitFovDeg: activeCockpitFovDeg,
+    invertCameraLook: activeInvertCameraLook,
     advancedOpen: activeAdvancedOpen,
     params: extractParams(cfg),
   });
@@ -296,8 +253,10 @@ async function main(): Promise<void> {
     carModel.setPaintPreset(storedCfg.paintPresetId);
   }
 
+  let tuningScreen: TuningScreen | null = null;
   hud.wireTuningControls(cfg, baseCalibratedCfg, () => {
     input.setSteeringLinearity(cfg.steeringLinearity);
+    tuningScreen?.syncFromConfig();
     scheduleSave();
   });
   input.setSteeringLinearity(cfg.steeringLinearity);
@@ -305,9 +264,11 @@ async function main(): Promise<void> {
   const advUi = hud.wireAdvancedAndHelp(cfg, {
     onTransmissionChange: () => {
       dynamics.powertrain.syncTransmissionConfig();
+      tuningScreen?.syncFromConfig();
     },
     onAnyParamChange: () => {
       input.setSteeringLinearity(cfg.steeringLinearity);
+      tuningScreen?.syncFromConfig();
       scheduleSave();
     },
     onManualSave: persistNow,
@@ -325,11 +286,17 @@ async function main(): Promise<void> {
         cameraRig.setCockpitFov(activeCockpitFovDeg);
         gfxUi.setCabinFovUi(activeCockpitFovDeg);
       }
+      if (typeof snapshot.invertCameraLook === 'boolean') {
+        activeInvertCameraLook = snapshot.invertCameraLook;
+        cameraRig.setInvertLook(activeInvertCameraLook);
+        gfxUi.setInvertLookUi(activeInvertCameraLook);
+      }
       if (snapshot.advancedOpen !== undefined) {
         activeAdvancedOpen = snapshot.advancedOpen;
         advUi.setAdvancedOpen(activeAdvancedOpen);
       }
       hud.syncAllTuningUi();
+      tuningScreen?.syncFromConfig();
       persistNow();
     },
     onResetStored: () => {
@@ -339,6 +306,8 @@ async function main(): Promise<void> {
       }
       clearStoredConfig();
       dynamics.powertrain.syncTransmissionConfig();
+      input.setSteeringLinearity(cfg.steeringLinearity);
+      tuningScreen?.syncFromConfig();
       advUi.setStatus(truth ? `Reset to truth (${truth.active_tire_profile})` : 'Reset to fallback defaults');
     },
     onAdvancedToggle: (open) => {
@@ -346,6 +315,33 @@ async function main(): Promise<void> {
       scheduleSave();
     },
   }, truth);
+
+  const tuningModalEl = document.getElementById('tuning-screen-modal');
+  if (tuningModalEl) {
+    tuningScreen = new TuningScreen(tuningModalEl, cfg, baseCalibratedCfg, truth, {
+      onAnyParamChange: () => {
+        input.setSteeringLinearity(cfg.steeringLinearity);
+        scheduleSave();
+      },
+      onTransmissionChange: () => {
+        dynamics.powertrain.syncTransmissionConfig();
+      },
+      onManualSave: persistNow,
+      onExport: () => downloadConfigJson(buildSnapshot()),
+      onImportClick: () => {
+        (document.getElementById('cfg-import-input') as HTMLInputElement | null)?.click();
+      },
+      onReset: () => {
+        (document.getElementById('btn-reset-tune') as HTMLButtonElement | null)?.click();
+      },
+      onSyncHud: () => {
+        hud.syncAllTuningUi();
+      },
+    });
+    document.getElementById('btn-open-tuning-screen')?.addEventListener('click', () => {
+      tuningScreen?.open();
+    });
+  }
   if (storedCfg?.advancedOpen) {
     advUi.setAdvancedOpen(true);
   }
@@ -399,8 +395,14 @@ async function main(): Promise<void> {
       cameraRig.setCockpitFov(deg);
       scheduleSave();
     },
+    onInvertLook: (invertBoth) => {
+      activeInvertCameraLook = invertBoth;
+      cameraRig.setInvertLook(invertBoth);
+      scheduleSave();
+    },
   });
   gfxUi.setCabinFovUi(activeCockpitFovDeg);
+  gfxUi.setInvertLookUi(activeInvertCameraLook);
 
   // Auto-detect mobile / touch devices for landscape layout & multi-touch driving controls
   const detectedMobile = isMobileDevice();
@@ -484,23 +486,6 @@ async function main(): Promise<void> {
   });
   touchUi.setSteerMode(activeTouchSteerMode);
 
-  hud.wireReplayControls({
-    onTogglePlay: () => {
-      replay.togglePlay();
-    },
-    onSeek: (sec) => {
-      replay.seek(sec);
-    },
-    onSpeed: (mult) => {
-      replay.setSpeed(mult);
-    },
-    onBookmark: (idx) => {
-      replay.jumpToBookmark(idx);
-      const t = replay.step(0);
-      if (t) cameraRig.snapBehind(t.x, t.y, t.z, t.yaw);
-    },
-  });
-
   window.addEventListener('resize', () => {
     syncOrientation();
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -522,7 +507,11 @@ async function main(): Promise<void> {
     heave: dynamics.heave,
     roadPitch: dynamics.roadPitch,
     roadRoll: dynamics.roadRoll,
+    bodyQuat: [...dynamics.bodyQuat] as [number, number, number, number],
   };
+  const tmpPrevQuat = new THREE.Quaternion();
+  const tmpCurrQuat = new THREE.Quaternion();
+  const tmpInterpQuat = new THREE.Quaternion();
 
   function capturePose(): void {
     prevPose = {
@@ -535,6 +524,7 @@ async function main(): Promise<void> {
       heave: dynamics.heave,
       roadPitch: dynamics.roadPitch,
       roadRoll: dynamics.roadRoll,
+      bodyQuat: [...dynamics.bodyQuat] as [number, number, number, number],
     };
   }
 
@@ -566,7 +556,6 @@ async function main(): Promise<void> {
     ) {
       sound.resumeOnGesture();
     }
-    if (actions.toggleMode) void toggleAppMode();
     if (actions.cycleTrack) toggleTrack();
     if (actions.toggleLights) hud.setLightsOn(carModel.toggleHeadlights());
     if (actions.cycleCamera) hud.setCameraLabel(cameraRig.cycleMode());
@@ -576,119 +565,102 @@ async function main(): Promise<void> {
     if (actions.toggleHood) hud.setHoodOpen(carModel.toggleHood());
     cameraRig.applyGamepadOrbit(rawDt, ctrl.cameraOrbitX, ctrl.cameraOrbitY);
 
-    if (appMode === 'drive') {
-      if (actions.shiftUp) dynamics.powertrain.shiftUp();
-      if (actions.shiftDown) dynamics.powertrain.shiftDown();
-      if (actions.toggleAuto) {
-        dynamics.powertrain.toggleAutoMode();
-        hud.syncAllTuningUi();
-        scheduleSave();
-      }
-      if (actions.resetCar) {
-        resetCarOnActiveTrack();
+    if (actions.shiftUp) dynamics.powertrain.shiftUp();
+    if (actions.shiftDown) dynamics.powertrain.shiftDown();
+    if (actions.toggleAuto) {
+      dynamics.powertrain.toggleAutoMode();
+      hud.syncAllTuningUi();
+      scheduleSave();
+    }
+    if (actions.resetCar) {
+      resetCarOnActiveTrack();
+      capturePose();
+    }
+
+    const surf =
+      activeTrack === 'banked'
+        ? bankedTrack.getSurface
+        : activeTrack === 'mountain'
+          ? mountainTrack.getSurface
+          : activeTrack === 'infinite'
+            ? infiniteWorld.getSurface
+            : provingGround.getSurface;
+    const wall =
+      activeTrack === 'banked'
+        ? bankedTrack.wallConstraint
+        : activeTrack === 'mountain'
+          ? mountainTrack.wallConstraint
+          : undefined;
+
+    accumulator += rawDt;
+    let steps = 0;
+    while (accumulator >= FIXED_DT && steps < 8) {
+      capturePose();
+      dynamics.step(FIXED_DT, ctrl, surf, wall);
+      accumulator -= FIXED_DT;
+      steps++;
+    }
+
+    // Smooth alpha interpolation between last two 120 Hz physics steps (eliminates high-speed stutter)
+    const alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
+    const baseTelemetry = dynamics.getTelemetry();
+    let interpBodyQuat = baseTelemetry.bodyQuat;
+    if (baseTelemetry.bodyQuat) {
+      tmpPrevQuat.set(...prevPose.bodyQuat);
+      tmpCurrQuat.set(...baseTelemetry.bodyQuat);
+      tmpInterpQuat.slerpQuaternions(tmpPrevQuat, tmpCurrQuat, alpha);
+      interpBodyQuat = [tmpInterpQuat.x, tmpInterpQuat.y, tmpInterpQuat.z, tmpInterpQuat.w];
+    }
+    const telemetry = {
+      ...baseTelemetry,
+      x: prevPose.x + (baseTelemetry.x - prevPose.x) * alpha,
+      y: prevPose.y + (baseTelemetry.y - prevPose.y) * alpha,
+      z: prevPose.z + (baseTelemetry.z - prevPose.z) * alpha,
+      yaw: lerpAngle(prevPose.yaw, baseTelemetry.yaw, alpha),
+      pitch: prevPose.pitch + (baseTelemetry.pitch - prevPose.pitch) * alpha,
+      roll: prevPose.roll + (baseTelemetry.roll - prevPose.roll) * alpha,
+      heave: prevPose.heave + (baseTelemetry.heave - prevPose.heave) * alpha,
+      roadPitch: prevPose.roadPitch + (baseTelemetry.roadPitch - prevPose.roadPitch) * alpha,
+      roadRoll: prevPose.roadRoll + (baseTelemetry.roadRoll - prevPose.roadRoll) * alpha,
+      bodyQuat: interpBodyQuat,
+    };
+    carModel.sync(telemetry, rawDt);
+    provingGround.updateSunTarget(telemetry.x, telemetry.z, telemetry.y);
+    cameraRig.update(
+      rawDt,
+      telemetry.x,
+      telemetry.y,
+      telemetry.z,
+      telemetry.yaw,
+      telemetry.roadPitch,
+      telemetry.pitch,
+      telemetry.heave,
+      telemetry.speedMs,
+      telemetry.roadRoll,
+      telemetry.roll,
+      telemetry.bodyQuat,
+      telemetry.rideHeightOffsetM,
+    );
+    hud.update(baseTelemetry);
+    sound.update(rawDt, baseTelemetry);
+
+    if (activeTrack === 'banked') {
+      hud.updateLapTimer(bankedTrack.updateLapTimer(rawDt, baseTelemetry.x, baseTelemetry.z));
+    } else if (activeTrack === 'mountain') {
+      const mInfo = mountainTrack.getLiveInfo(baseTelemetry.x, baseTelemetry.y, baseTelemetry.z);
+      hud.updateMountainInfo(mInfo);
+      if (mInfo.fellOffCliff) {
+        const rec = mountainTrack.getNearestRecoveryPose(baseTelemetry.x, baseTelemetry.z);
+        dynamics.reset(rec.x, rec.z, rec.yaw);
+        dynamics.y = rec.y;
+        cameraRig.snapBehind(rec.x, rec.y, rec.z, rec.yaw);
         capturePose();
       }
-
-      const surf =
-        activeTrack === 'banked'
-          ? bankedTrack.getSurface
-          : activeTrack === 'mountain'
-            ? mountainTrack.getSurface
-            : activeTrack === 'infinite'
-              ? infiniteWorld.getSurface
-              : provingGround.getSurface;
-      const wall =
-        activeTrack === 'banked'
-          ? bankedTrack.wallConstraint
-          : activeTrack === 'mountain'
-            ? mountainTrack.wallConstraint
-            : undefined;
-
-      accumulator += rawDt;
-      let steps = 0;
-      while (accumulator >= FIXED_DT && steps < 8) {
-        capturePose();
-        dynamics.step(FIXED_DT, ctrl, surf, wall);
-        accumulator -= FIXED_DT;
-        steps++;
-      }
-
-      // Smooth alpha interpolation between last two 120 Hz physics steps (eliminates high-speed stutter)
-      const alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
-      const baseTelemetry = dynamics.getTelemetry();
-      const telemetry = {
-        ...baseTelemetry,
-        x: prevPose.x + (baseTelemetry.x - prevPose.x) * alpha,
-        y: prevPose.y + (baseTelemetry.y - prevPose.y) * alpha,
-        z: prevPose.z + (baseTelemetry.z - prevPose.z) * alpha,
-        yaw: lerpAngle(prevPose.yaw, baseTelemetry.yaw, alpha),
-        pitch: prevPose.pitch + (baseTelemetry.pitch - prevPose.pitch) * alpha,
-        roll: prevPose.roll + (baseTelemetry.roll - prevPose.roll) * alpha,
-        heave: prevPose.heave + (baseTelemetry.heave - prevPose.heave) * alpha,
-        roadPitch: prevPose.roadPitch + (baseTelemetry.roadPitch - prevPose.roadPitch) * alpha,
-        roadRoll: prevPose.roadRoll + (baseTelemetry.roadRoll - prevPose.roadRoll) * alpha,
-      };
-      carModel.sync(telemetry, rawDt);
-      provingGround.updateSunTarget(telemetry.x, telemetry.z, telemetry.y);
-      cameraRig.update(
-        rawDt,
-        telemetry.x,
-        telemetry.y,
-        telemetry.z,
-        telemetry.yaw,
-        telemetry.roadPitch,
-        telemetry.pitch,
-        telemetry.heave,
-        telemetry.speedMs,
-        telemetry.roadRoll,
-        telemetry.roll,
+    } else if (activeTrack === 'infinite') {
+      infiniteWorld.update(telemetry.x, telemetry.z);
+      hud.updateInfiniteInfo(
+        infiniteWorld.getLiveInfo(baseTelemetry.x, baseTelemetry.y, baseTelemetry.z, baseTelemetry.yaw),
       );
-      hud.update(baseTelemetry, 'drive');
-      sound.update(rawDt, baseTelemetry);
-
-      if (activeTrack === 'banked') {
-        hud.updateLapTimer(bankedTrack.updateLapTimer(rawDt, baseTelemetry.x, baseTelemetry.z));
-      } else if (activeTrack === 'mountain') {
-        const mInfo = mountainTrack.getLiveInfo(baseTelemetry.x, baseTelemetry.y, baseTelemetry.z);
-        hud.updateMountainInfo(mInfo);
-        if (mInfo.fellOffCliff) {
-          const rec = mountainTrack.getNearestRecoveryPose(baseTelemetry.x, baseTelemetry.z);
-          dynamics.reset(rec.x, rec.z, rec.yaw);
-          dynamics.y = rec.y;
-          cameraRig.snapBehind(rec.x, rec.y, rec.z, rec.yaw);
-          capturePose();
-        }
-      } else if (activeTrack === 'infinite') {
-        infiniteWorld.update(telemetry.x, telemetry.z);
-        hud.updateInfiniteInfo(
-          infiniteWorld.getLiveInfo(baseTelemetry.x, baseTelemetry.y, baseTelemetry.z, baseTelemetry.yaw),
-        );
-      }
-    } else {
-      if (actions.toggleReplayPlay) replay.togglePlay();
-      if (actions.resetCar) replay.jumpToBookmark(0);
-
-      const telemetry = replay.step(rawDt);
-      if (telemetry) {
-        carModel.sync(telemetry, rawDt);
-        provingGround.updateSunTarget(telemetry.x, telemetry.z, telemetry.y);
-        cameraRig.update(
-          rawDt,
-          telemetry.x,
-          telemetry.y,
-          telemetry.z,
-          telemetry.yaw,
-          0,
-          telemetry.pitch,
-          telemetry.heave,
-          telemetry.speedMs,
-          0,
-          telemetry.roll,
-        );
-        hud.update(telemetry, 'replay');
-        hud.updateReplayBar(replay.currentTime, replay.getDuration(), replay.playing);
-        sound.update(rawDt, telemetry);
-      }
     }
 
     renderer.render(scene, camera);
@@ -708,11 +680,9 @@ async function main(): Promise<void> {
         perfProgsEl.textContent = String(renderer.info.programs?.length ?? 0);
         perfModeEl.textContent = `${activeGraphicsPreset.toUpperCase()} @ ${renderer.getPixelRatio().toFixed(1)}×`;
         perfWorldEl.textContent =
-          appMode === 'replay'
-            ? 'REPLAY'
-            : activeTrack === 'infinite'
-              ? `INFINITE (${infiniteWorld.getChunkCount()}c)`
-              : activeTrack.toUpperCase();
+          activeTrack === 'infinite'
+            ? `INFINITE (${infiniteWorld.getChunkCount()}c)`
+            : activeTrack.toUpperCase();
         const memInfo = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
         if (memInfo?.usedJSHeapSize) {
           perfHeapRowEl.classList.remove('hidden');

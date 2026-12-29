@@ -249,13 +249,13 @@ Raw MP4s stay in git-ignored `simulation/tmp/dashcam/<trio_id>/`. Each processed
 
 ```bash
 cd simulation
-python3 tools/process_dashcam.py --trio-dir tmp/dashcam/2026_1127_113506
-python3 tools/extract_cv_features.py --trio-dir tmp/dashcam/2026_1127_113506
-python3 tools/overlay_dashcam.py --trio-dir tmp/dashcam/2026_1127_113506 --start 124 --duration 15
+python3 tools/process_dashcam.py --trio-dir tmp/dashcam/dashcam_session_a
+python3 tools/extract_cv_features.py --trio-dir tmp/dashcam/dashcam_session_a
+python3 tools/overlay_dashcam.py --trio-dir tmp/dashcam/dashcam_session_a --start 124 --duration 15
 ```
 
 - **Phase 2 video-only extraction (`extract_cv_features.py`):** writes `telemetry_cv.csv` (`5 Hz`), updates `telemetry.csv` (`1 Hz`), `cv_report.json`, and `cv_diagnostics.png`. Every lens gets a `0..1` quality score and flags (`dark`, `glare`, `blur`, `occluded`, `rain_streaks`, `visor_block`, `ice_haze`); low-confidence outputs are left blank instead of emitting garbage, and Front/Rear optical flow falls back cleanly to a single clear camera when one is blocked.
-- **Verified baseline (`2026_1127_113506`):** `corr(vis_yaw, gps_yaw) = 0.902`, `corr(steer_est_deg, gps_yaw) = 0.910`, `97.7%` pitch/roll/yaw coverage, `F/R consistency = 0.692` (direct interior emblem matching is best as a near-center check; `steer_est_deg` handles full `360°+` turns and sunvisor occlusion).
+- **Verified baseline (`dashcam_session_a`):** `corr(vis_yaw, gps_yaw) = 0.902`, `corr(steer_est_deg, gps_yaw) = 0.910`, `97.7%` pitch/roll/yaw coverage, `F/R consistency = 0.692` (direct interior emblem matching is best as a near-center check; `steer_est_deg` handles full `360°+` turns and sunvisor occlusion).
 
-Note on Viofo A329S (`2026_1127_113506`): all 3 MP4s embed the Novatek `moov.'gps '` / `mdat 'freeGPS '` index (92 bytes used per chunk, GPS only—no embedded G-sensor), share the **same mono cabin mic audio stream**, and carry cached pre-fix GPS coordinates flagged automatically as `gps_stale=1` until live lock.
+Note on Viofo A329S (`dashcam_session_a`): all 3 MP4s embed the Novatek `moov.'gps '` / `mdat 'freeGPS '` index (92 bytes used per chunk, GPS only—no embedded G-sensor), share the **same mono cabin mic audio stream**, and carry cached pre-fix GPS coordinates flagged automatically as `gps_stale=1` until live lock.
 

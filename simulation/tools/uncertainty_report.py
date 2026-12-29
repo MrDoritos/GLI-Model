@@ -580,7 +580,7 @@ def render_markdown(payload: Dict[str, Any]) -> str:
         "",
         "## 4. Analytical Bayesian Update Example — Roll Gradient (`deg/G`)",
         "",
-        "Combining our Monte Carlo chassis prior with un-dewarped Viofo A329S cornering observations (`2026_1127_113506`, excluding the `Turn 1` `11.4 deg/G` parallax outlier):",
+        "Combining our Monte Carlo chassis prior with un-dewarped Viofo A329S cornering observations (`dashcam_session_a`, excluding the `Turn 1` `11.4 deg/G` parallax outlier):",
         "",
         f"- **Prior (from chassis MC):** **`{rb['prior_mean']:.2f} ± {rb['prior_sigma']:.2f} deg/G`**",
         f"- **Posterior (after Turns 2 & 3):** **`{rb['post_mean']:.2f} ± {rb['post_sigma']:.2f} deg/G`** (shrinkage: **`{rb['shrinkage_pct']:.1f}%`** — *honestly modest* because un-dewarped wide-angle roll carries `σ ≈ 3–4 deg/G` per turn!)",
@@ -602,7 +602,7 @@ def render_markdown(payload: Dict[str, Any]) -> str:
             "",
             "---",
             "",
-            "## 5. Empirical Observation Noise Floors (`2026_1127_113506` + `combined.txt`)",
+            "## 5. Empirical Observation Noise Floors (`dashcam_session_a` + `combined.txt`)",
             "",
             "| Observation Residual | `n` | Bias | `std (σ)` | `RMSE` | `MAE` | Notes |",
             "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -659,7 +659,7 @@ def main() -> None:
 
     mesh_r = float(manifest["dimensionsMeters"]["wheelRadius"])
     tire_check = compute_tire_radius_check(profile, mesh_r)
-    dashcam_dir = sim_dir / "tmp" / "dashcam" / "2026_1127_113506" / "processed"
+    dashcam_dir = sim_dir / "tmp" / "dashcam" / "dashcam_session_a" / "processed"
     dashcam_res = analyze_dashcam_residuals(dashcam_dir)
 
     # Assemble principled Parameter Posterior Store (prefer canonical vehicle_truth.json)
@@ -782,7 +782,7 @@ def main() -> None:
             ParamEntry(
                 "airDensity", "kg/m^3", "environment", "calibrated",
                 1.225, 0.08, 1.11, 0.025, ["VCDS_910mbar_860m"],
-                "Apple Valley ~860 m elevation & 910 mbar ambient barometric reading (temp-dependent).",
+                "~860 m elevation & 910 mbar ambient barometric reading (temp-dependent).",
             ),
             ParamEntry(
                 "frontBrakeBias", "frac", "chassis", "prior_estimate",

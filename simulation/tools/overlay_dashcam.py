@@ -7,8 +7,8 @@ automatically displays future optional columns if present (steer_angle_deg,
 horizon_pitch_deg, horizon_roll_deg, obd_rpm, obd_boost_psi).
 
 Usage:
-    python3 tools/overlay_dashcam.py --trio-dir tmp/dashcam/2026_1127_113506 \
-        --start 100 --duration 20 --out tmp/dashcam/2026_1127_113506/processed/overlay_preview.mp4
+    python3 tools/overlay_dashcam.py --trio-dir tmp/dashcam/dashcam_session_a \
+        --start 100 --duration 20 --out tmp/dashcam/dashcam_session_a/processed/overlay_preview.mp4
 """
 
 from __future__ import annotations

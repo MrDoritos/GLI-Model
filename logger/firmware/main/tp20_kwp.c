@@ -67,7 +67,7 @@ static bool tp20_send_ack(mcp2515_t *can, tp20_session_t *s, uint8_t next_seq) {
     return send_frame_wait(can, &ack);
 }
 
-static bool tp20_kwp_transact(
+static tp20_res_t tp20_kwp_transact_ex(
     mcp2515_t *can,
     tp20_session_t *s,
     const uint8_t *req,
@@ -79,7 +79,7 @@ static bool tp20_kwp_transact(
 ) {
     /* Build length-prefixed KWP payload: [len_hi, len_lo, req...] */
     uint8_t pkt[32];
-    if (req_len + 2 > sizeof(pkt)) return false;
+    if (req_len + 2 > sizeof(pkt)) return TP20_RES_LINK_ERR;
     pkt[0] = (uint8_t)(req_len >> 8);
     pkt[1] = (uint8_t)(req_len & 0xFF);
     memcpy(&pkt[2], req, req_len);
@@ -96,7 +96,7 @@ static bool tp20_kwp_transact(
         can_frame_t f = { .id = s->ecu_rx_id, .dlc = (uint8_t)(1 + chunk) };
         f.data[0] = hdr;
         memcpy(&f.data[1], &pkt[off], chunk);
-        if (!send_frame_wait(can, &f)) return false;
+        if (!send_frame_wait(can, &f)) return TP20_RES_LINK_ERR;
         s->tx_seq = (uint8_t)((s->tx_seq + 1) & 0x0F);
         off += chunk;
         if (!is_last) {
@@ -138,7 +138,7 @@ static bool tp20_kwp_transact(
                         send_frame_wait(can, &ka_rep);
                     } else if (rx.data[0] == 0xA8) {
                         ESP_LOGW(TAG, "TP20 ECU sent A8 disconnect");
-                        return false;
+                        return TP20_RES_LINK_ERR;
                     }
                     continue;
                 }
@@ -154,16 +154,16 @@ static bool tp20_kwp_transact(
                         tp20_send_ack(can, s, s->rx_seq);
                         if (blen < 2) {
                             ESP_LOGW(TAG, "req 0x%02X short blen=%u", req[0], blen);
-                            return false;
+                            return TP20_RES_UNSUP;
                         }
                         uint16_t klen = (uint16_t)((buf[0] << 8) | buf[1]);
                         if (blen < 2 + klen || klen > resp_cap) {
                             ESP_LOGW(TAG, "req 0x%02X len mismatch blen=%u klen=%u cap=%u", req[0], blen, klen, resp_cap);
-                            return false;
+                            return TP20_RES_UNSUP;
                         }
                         memcpy(resp, &buf[2], klen);
                         *resp_len_out = klen;
-                        return true;
+                        return TP20_RES_OK;
                     }
                     if (op == 0x3) {
                         tp20_send_ack(can, s, s->rx_seq);
@@ -176,10 +176,23 @@ static bool tp20_kwp_transact(
                      req[0], req_len > 1 ? req[1] : 0, got_ack, started_resp, blen,
                      s->tx_seq, s->rx_seq, ef, tc, rc,
                      (unsigned long long)((esp_timer_get_time() - s->last_rx_us) / 1000ULL));
-            return false;
+            return got_ack ? TP20_RES_UNSUP : TP20_RES_LINK_ERR;
         }
     }
-    return false;
+    return TP20_RES_LINK_ERR;
+}
+
+static bool tp20_kwp_transact(
+    mcp2515_t *can,
+    tp20_session_t *s,
+    const uint8_t *req,
+    uint16_t req_len,
+    uint8_t *resp,
+    uint16_t resp_cap,
+    uint16_t *resp_len_out,
+    uint32_t timeout_ms
+) {
+    return tp20_kwp_transact_ex(can, s, req, req_len, resp, resp_cap, resp_len_out, timeout_ms) == TP20_RES_OK;
 }
 
 bool tp20_keepalive(mcp2515_t *can, tp20_session_t *s) {
@@ -268,19 +281,24 @@ bool tp20_open_engine(mcp2515_t *can, tp20_session_t *s, bool enable_turbo) {
     return true;
 }
 
-bool tp20_read_group(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group_reply_t *out) {
-    if (!s->connected) return false;
+tp20_res_t tp20_read_group_ex(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group_reply_t *out) {
+    if (!s->connected) return TP20_RES_LINK_ERR;
     memset(out, 0, sizeof(*out));
     const uint8_t req[2] = { 0x21, group };
     uint8_t resp[64];
     uint16_t rlen = 0;
-    if (!tp20_kwp_transact(can, s, req, 2, resp, sizeof(resp), &rlen, 300)) {
-        return false;
+    tp20_res_t res = tp20_kwp_transact_ex(can, s, req, 2, resp, sizeof(resp), &rlen, 300);
+    if (res != TP20_RES_OK) {
+        return res;
+    }
+    if (rlen >= 3 && resp[0] == 0x7F && resp[1] == 0x21) {
+        ESP_LOGW(TAG, "group %03u unsupported (NRC=0x%02X)", group, resp[2]);
+        return TP20_RES_UNSUP;
     }
     if (rlen < 5 || resp[0] != 0x61 || resp[1] != group) {
         ESP_LOGW(TAG, "group 0x%02X bad reply rlen=%u r0=0x%02X r1=0x%02X",
                  group, rlen, rlen > 0 ? resp[0] : 0, rlen > 1 ? resp[1] : 0);
-        return false;
+        return TP20_RES_UNSUP;
     }
     out->group = group;
     uint16_t body = (uint16_t)(rlen - 2);
@@ -296,7 +314,11 @@ bool tp20_read_group(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group
         out->cells[i].b = b;
         out->cells[i].value = kwp_decode_cell(t, a, b);
     }
-    return true;
+    return TP20_RES_OK;
+}
+
+bool tp20_read_group(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group_reply_t *out) {
+    return tp20_read_group_ex(can, s, group, out) == TP20_RES_OK;
 }
 
 void kwp_format_dtc(uint16_t code, char out[8]) {

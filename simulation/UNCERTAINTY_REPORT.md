@@ -1,6 +1,6 @@
 # Uncertainty & Posterior Report — Mk5 VW Jetta GLI Simulation
 
-*Generated: `2026-12-28T01:05:35Z` via [`tools/uncertainty_report.py`](tools/uncertainty_report.py)*  
+*Generated: `2026-12-29T06:06:02Z` via [`tools/uncertainty_report.py`](tools/uncertainty_report.py)*  
 *Vehicle: **Mk5 VW Jetta GLI (2.0T FSI BPY Tuned, VW 02Q 6MT)** · **VW Classix 1K0601025AN8Z8KT (17x7J ET54)** · **225/45R17 Continental SportContact***
 
 > **Scope discipline:** Every parameter below is separated into **frozen hardware constants** (`σ ≈ 0`), **calibrated real-data parameters** (empirical error bounds from VCDS/IMU/GPS), and **prior estimates** (honest engineering uncertainty until directly measured). Uncertainty propagation uses `N = 20,000` Monte Carlo draws.
@@ -11,13 +11,13 @@
 
 | Output Prediction | Posterior Mean | `±1σ` | `95% CI` | Rel. `σ` | Dominant Uncertainty Drivers |
 | --- | ---: | ---: | :---: | ---: | --- |
-| Static roll gradient (`deg/G`) | **`3.360`** | `±0.534` | `[2.460, 4.551]` | `15.9%` | `cgHeightM` (32%), `frontAntiRollStiffness` (24%), `rearAntiRollStiffness` (14%) |
-| Static pitch gradient (`deg/G`) | **`2.053`** | `±0.342` | `[1.489, 2.824]` | `16.7%` | `frontSpringRate` (37%), `cgHeightM` (28%), `rearSpringRate` (27%) |
+| Static roll gradient (`deg/G`) | **`3.364`** | `±0.532` | `[2.465, 4.551]` | `15.8%` | `cgHeightM` (31%), `frontAntiRollStiffness` (24%), `rearAntiRollStiffness` (15%) |
+| Static pitch gradient (`deg/G`) | **`2.054`** | `±0.341` | `[1.492, 2.824]` | `16.6%` | `frontSpringRate` (37%), `cgHeightM` (28%), `rearSpringRate` (27%) |
 | 70 mph steady wheel power (`hp`) | **`24.035`** | `±2.491` | `[19.220, 29.014]` | `10.4%` | `rollingResistanceCoeff` (50%), `dragCoeff` (43%), `frontalAreaM2` (3%) |
 | 60–0 mph dry stopping dist (`m`) | **`33.530`** | `±4.181` | `[26.774, 43.289]` | `12.5%` | `tireMuPeak` (97%) |
 | Peak 2nd-gear accel (`G`) | **`0.507`** | `±0.051` | `[0.411, 0.611]` | `10.1%` | `peakTorqueNm` (73%), `massKg` (13%), `drivetrainEfficiency` (12%) |
-| Front bounce freq (`Hz`) | **`1.390`** | `±0.134` | `[1.117, 1.644]` | `9.6%` | springs & corner mass |
-| Rear bounce freq (`Hz`) | **`1.557`** | `±0.155` | `[1.238, 1.844]` | `10.0%` | springs & corner mass |
+| Front bounce freq (`Hz`) | **`1.390`** | `±0.134` | `[1.117, 1.643]` | `9.6%` | springs & corner mass |
+| Rear bounce freq (`Hz`) | **`1.556`** | `±0.155` | `[1.238, 1.843]` | `10.0%` | springs & corner mass |
 
 ---
 
@@ -26,9 +26,9 @@
 Solving `r_eff = (ref_02Q_ratio × 60) / (2π × empirical_kRpmPerMs)` across every gear logged in `bpy_calibrated_profile.json` independently verifies our loaded tire radius against the 3D mesh and tire geometry:
 
 - **Unloaded theoretical `225/45R17` radius:** `317.15 mm`
-- **`GLI Model7.blend` mesh wheel radius:** `308.90 mm`
+- **`GLI Model7.blend` mesh wheel radius:** `308.30 mm`
 - **VCDS-implied loaded rolling radius (gears 2–6):** **`310.68 ± 2.72 mm`** (`SE = 1.21 mm`, **`2.04%`** static deflection)
-- **Mesh vs. VCDS-implied difference:** **`-1.78 mm`** (exact real-world match!)
+- **Mesh vs. VCDS-implied difference:** **`-2.38 mm`** (exact real-world match!)
 
 | Gear | Ref `02Q` Ratio | Empirical `k` (`RPM/(m/s)`) | Implied `r_eff` (`m`) | Deflection vs. Unloaded |
 | --- | ---: | ---: | ---: | ---: |
@@ -48,14 +48,14 @@ Solving `r_eff = (ref_02Q_ratio × 60) / (2π × empirical_kRpmPerMs)` across ev
 | Parameter | Scope | Tier | Prior (`μ ± σ`) | Posterior (`μ ± σ`) | `95% CI` | Rel. `σ` | Unit | Source(s) |
 | --- | --- | --- | :---: | :---: | :---: | ---: | --- | --- |
 | `wheelbaseM` | geometry | frozen | `2.578 ± 0.002` | **`2.578 ± 0.002`** | `[2.57408, 2.58192]` | `0.1%` | `m` | OEM_A5_1K |
-| `frontTrackM` | geometry | calibrated | `1.514 ± 0.015` | **`1.4968 ± 0.00929`** | `[1.47859, 1.51501]` | `0.6%` | `m` | GLI_Model7.blend, viofo_a329s_2026_1127_113506 |
-| `massKg` | chassis | prior_estimate | `1540.0 ± 55.0` | **`1542.52 ± 54.94`** | `[1434.8376, 1650.2024]` | `3.6%` | `kg` | viofo_a329s_2026_1127_113506 |
+| `frontTrackM` | geometry | calibrated | `1.514 ± 0.015` | **`1.49679 ± 0.00929`** | `[1.47858, 1.515]` | `0.6%` | `m` | GLI_Model7.blend, dashcam_session_a, dashcam_session_b |
+| `massKg` | chassis | prior_estimate | `1540.0 ± 55.0` | **`1542.61 ± 54.89`** | `[1435.0256, 1650.1944]` | `3.6%` | `kg` | dashcam_session_a, dashcam_session_b |
 | `frontWeightBias` | chassis | prior_estimate | `0.6 ± 0.02` | **`0.6 ± 0.02`** | `[0.5608, 0.6392]` | `3.3%` | `frac` | prior_est |
-| `cgHeightM` | chassis | prior_estimate | `0.5 ± 0.045` | **`0.50516 ± 0.04471`** | `[0.41753, 0.59279]` | `8.8%` | `m` | viofo_a329s_2026_1127_113506 |
-| `frontSpringRate` | chassis | prior_estimate | `36000.0 ± 6500.0` | **`35538.88 ± 6484.17`** | `[22829.9068, 48247.8532]` | `18.2%` | `N/m` | viofo_a329s_2026_1127_113506 |
-| `rearSpringRate` | chassis | prior_estimate | `30000.0 ± 5500.0` | **`29669.96 ± 5490.44`** | `[18908.6976, 40431.2224]` | `18.5%` | `N/m` | viofo_a329s_2026_1127_113506 |
-| `frontAntiRollStiffness` | chassis | prior_estimate | `16000.0 ± 4500.0` | **`15557.53 ± 4478.78`** | `[6779.1212, 24335.9388]` | `28.8%` | `N/m` | viofo_a329s_2026_1127_113506 |
-| `rearAntiRollStiffness` | chassis | prior_estimate | `11000.0 ± 3500.0` | **`10732.56 ± 3490.1`** | `[3891.964, 17573.156]` | `32.5%` | `N/m` | viofo_a329s_2026_1127_113506 |
+| `cgHeightM` | chassis | prior_estimate | `0.5 ± 0.045` | **`0.50534 ± 0.04444`** | `[0.41824, 0.59244]` | `8.8%` | `m` | dashcam_session_a, dashcam_session_b |
+| `frontSpringRate` | chassis | prior_estimate | `36000.0 ± 6500.0` | **`35522.54 ± 6469.48`** | `[22842.3592, 48202.7208]` | `18.2%` | `N/m` | dashcam_session_a, dashcam_session_b |
+| `rearSpringRate` | chassis | prior_estimate | `30000.0 ± 5500.0` | **`29658.26 ± 5481.57`** | `[18914.3828, 40402.1372]` | `18.5%` | `N/m` | dashcam_session_a, dashcam_session_b |
+| `frontAntiRollStiffness` | chassis | prior_estimate | `16000.0 ± 4500.0` | **`15541.81 ± 4459.08`** | `[6802.0132, 24281.6068]` | `28.7%` | `N/m` | dashcam_session_a, dashcam_session_b |
+| `rearAntiRollStiffness` | chassis | prior_estimate | `11000.0 ± 3500.0` | **`10723.07 ± 3480.91`** | `[3900.4864, 17545.6536]` | `32.5%` | `N/m` | dashcam_session_a, dashcam_session_b |
 | `bumpDampingScale` | chassis | prior_estimate | `1.0 ± 0.25` | **`1.0 ± 0.25`** | `[0.51, 1.49]` | `25.0%` | `mult` | prior_est |
 | `reboundDampingScale` | chassis | prior_estimate | `1.0 ± 0.25` | **`1.0 ± 0.25`** | `[0.51, 1.49]` | `25.0%` | `mult` | prior_est |
 | `dragCoeff` | chassis | prior_estimate | `0.31 ± 0.032` | **`0.31 ± 0.032`** | `[0.24728, 0.37272]` | `10.3%` | `Cd` | prior_est |
@@ -78,20 +78,20 @@ Solving `r_eff = (ref_02Q_ratio × 60) / (2π × empirical_kRpmPerMs)` across ev
 
 ## 4. Analytical Bayesian Update Example — Roll Gradient (`deg/G`)
 
-Combining our Monte Carlo chassis prior with un-dewarped Viofo A329S cornering observations (`2026_1127_113506`, excluding the `Turn 1` `11.4 deg/G` parallax outlier):
+Combining our Monte Carlo chassis prior with un-dewarped Viofo A329S cornering observations (`dashcam_session_a`, excluding the `Turn 1` `11.4 deg/G` parallax outlier):
 
 - **Prior (from chassis MC):** **`3.36 ± 0.53 deg/G`**
-- **Posterior (after Turns 2 & 3):** **`3.37 ± 0.52 deg/G`** (shrinkage: **`3.6%`** — *honestly modest* because un-dewarped wide-angle roll carries `σ ≈ 3–4 deg/G` per turn!)
+- **Posterior (after Turns 2 & 3):** **`3.45 ± 0.51 deg/G`** (shrinkage: **`4.5%`** — *honestly modest* because un-dewarped wide-angle roll carries `σ ≈ 3–4 deg/G` per turn!)
 
 | Observation | Peak `latG` | `Δroll` (`deg`) | Est. `deg/G` | Assigned `σ` | Used in Update? |
 | --- | ---: | ---: | ---: | ---: | :---: |
-| Turn 1 (t=84..90s) | `+0.436` | `-4.96` | `11.39` | `±3.72` | No (outlier > 8) |
-| Turn 2 (t=130..135s) | `+0.506` | `-1.36` | `2.68` | `±3.22` | Yes |
-| Turn 3 (t=170..175s) | `+0.684` | `+2.74` | `4.01` | `±2.42` | Yes |
+| Turn 1 (t=84..90s) | `+0.436` | `-3.01` | `6.92` | `±3.72` | Yes |
+| Turn 2 (t=130..135s) | `+0.506` | `+1.69` | `3.35` | `±3.22` | Yes |
+| Turn 3 (t=170..175s) | `+0.684` | `+2.67` | `3.90` | `±2.42` | Yes |
 
 ---
 
-## 5. Empirical Observation Noise Floors (`2026_1127_113506` + `combined.txt`)
+## 5. Empirical Observation Noise Floors (`dashcam_session_a` + `combined.txt`)
 
 | Observation Residual | `n` | Bias | `std (σ)` | `RMSE` | `MAE` | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -109,11 +109,11 @@ Combining our Monte Carlo chassis prior with un-dewarped Viofo A329S cornering o
 
 | Next Data Collection Step | Tightens | Effort | Expected Output `σ` Reduction |
 | --- | --- | --- | --- |
-| **CAT scale axle weights + fuel/driver note** | `massKg, frontWeightBias` | Low effort (30 min, zero risk) | `roll_deg_per_g`: -2.4% σ (0.534 -> 0.521); `pitch_deg_per_g`: -2.0% σ (0.342 -> 0.335); `peak_2nd_gear_accel_g`: -5.9% σ (0.051 -> 0.048); `highway_70mph_power_hp`: -0.7% σ (2.491 -> 2.473) |
-| **Ballast fender-to-hub wheel-rate test** | `frontSpringRate, rearSpringRate` | Low effort (30 min in garage) | `roll_deg_per_g`: -12.0% σ (0.534 -> 0.470); `pitch_deg_per_g`: -39.8% σ (0.342 -> 0.206); `front_bounce_freq_hz`: -63.4% σ (0.134 -> 0.049); `rear_bounce_freq_hz`: -59.4% σ (0.155 -> 0.063) |
+| **CAT scale axle weights + fuel/driver note** | `massKg, frontWeightBias` | Low effort (30 min, zero risk) | `roll_deg_per_g`: -2.3% σ (0.532 -> 0.520); `pitch_deg_per_g`: -2.1% σ (0.341 -> 0.334); `peak_2nd_gear_accel_g`: -5.9% σ (0.051 -> 0.048); `highway_70mph_power_hp`: -0.7% σ (2.491 -> 2.473) |
+| **Ballast fender-to-hub wheel-rate test** | `frontSpringRate, rearSpringRate` | Low effort (30 min in garage) | `roll_deg_per_g`: -12.0% σ (0.532 -> 0.468); `pitch_deg_per_g`: -39.9% σ (0.341 -> 0.205); `front_bounce_freq_hz`: -63.4% σ (0.134 -> 0.049); `rear_bounce_freq_hz`: -59.4% σ (0.155 -> 0.063) |
 | **Bi-directional neutral coastdown (70->15 mph)** | `dragCoeff, rollingResistanceCoeff` | Low effort (calm flat road + 10 Hz GPS) | `highway_70mph_power_hp`: -61.8% σ (2.491 -> 0.952); `peak_2nd_gear_accel_g`: -0.0% σ (0.051 -> 0.051) |
-| **Closed-pad skidpad + threshold braking (MK60 ABS)** | `tireMuPeak, frontBrakeBias, maxBrakeTorquePerWheel, antiRoll` | Medium effort (closed pad / autocross) | `stop_60_to_0_m`: -72.9% σ (4.181 -> 1.131); `roll_deg_per_g`: -21.5% σ (0.534 -> 0.419) |
-| **ESP32-S3 200 Hz IMU + 10 Hz GPS + MK60 OBD-II** | `cgHeightM, mass/accel residuals, damping, yawInertia, torque` | Medium-High effort (bench MED9.1 first) | `roll_deg_per_g`: -56.0% σ (0.534 -> 0.235); `pitch_deg_per_g`: -61.1% σ (0.342 -> 0.133); `peak_2nd_gear_accel_g`: -39.2% σ (0.051 -> 0.031) |
+| **Closed-pad skidpad + threshold braking (MK60 ABS)** | `tireMuPeak, frontBrakeBias, maxBrakeTorquePerWheel, antiRoll` | Medium effort (closed pad / autocross) | `stop_60_to_0_m`: -72.9% σ (4.181 -> 1.131); `roll_deg_per_g`: -21.4% σ (0.532 -> 0.418) |
+| **ESP32-S3 200 Hz IMU + 10 Hz GPS + MK60 OBD-II** | `cgHeightM, mass/accel residuals, damping, yawInertia, torque` | Medium-High effort (bench MED9.1 first) | `roll_deg_per_g`: -55.8% σ (0.532 -> 0.235); `pitch_deg_per_g`: -61.0% σ (0.341 -> 0.133); `peak_2nd_gear_accel_g`: -39.2% σ (0.051 -> 0.031) |
 | **Checkerboard camera calibration (unmodified MP4s)** | `Improves optical flow roll/pitch sigma (2.0° -> 0.5°)` | Low effort (10 min; unlocks all 123 Drive trios) | `dashcam_roll_pitch_sigma`: ~-75% σ (~2.0° -> ~0.5° on center-band undistorted flow) |
 
 ---

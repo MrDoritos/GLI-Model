@@ -64,7 +64,7 @@ logger/
 - [x] Confirm **MCU board variant**: `ESP32-S3-WROOM-1-N16R8` (`16 MB` Flash / `8 MB` Octal PSRAM — keep `GPIO26–37` free).
 - [x] Confirm **`MCP2515` crystal**: `8 MHz` (`MCP_8MHZ` timing for `500 kbps`). *Not yet 3.3 V-modded* — add `1 kΩ / 2 kΩ` dividers on `SO` & `INT` if running `VCC = 5 V`, and keep `120 Ω` jumper **`OFF`** in car.
 - [x] Confirm **regulator**: Currently **`AMS1117-33`** installed; **`TLV1117LV`** (`5.5 V` max input!) on hand as spare — feed strictly from `5 V`!
-- [x] Confirm **ESP-IDF 6.0.0** installed at `/home/ian/esp/`.
+- [x] Confirm **ESP-IDF 6.0.0** installed at `$HOME/esp/`.
 - [x] Verify **SD breakout** `3.3 V` logic & `MISO` tri-state (verified clean alongside `MCP2515` on `SPI3` @ `1 MHz` — `LOG_0023.CSV`, `15 GB` free).
 - [x] Light up `SSD1351` test screen on `SPI2` (ESP-IDF 6.0, `20 MHz`).
 - [x] Read `ADXL345` device ID (`0xE5`) over `I2C` (`driver/i2c_master.h`) at `400 kHz` and log to SD.

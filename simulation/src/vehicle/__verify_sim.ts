@@ -268,7 +268,7 @@ assert(rTurn <= 98.35, `Outer SAFER barrier keeps car on banked track (r=${rTurn
 assert(
   assetUrl('/models/gli_car.glb') === './models/gli_car.glb' &&
     assetUrl('/audio/idle_loop.wav') === './audio/idle_loop.wav' &&
-    assetUrl('data/real_drive_replay.json') === './data/real_drive_replay.json',
+    assetUrl('data/vehicle_truth.json') === './data/vehicle_truth.json',
   `assetUrl resolves paths relatively for GitHub Pages subpaths`,
 );
 

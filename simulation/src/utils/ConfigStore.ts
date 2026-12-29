@@ -54,6 +54,7 @@ export interface SavedSimConfig {
   gamepadPedalMode?: GamepadPedalMode;
   touchSteerMode?: 'wheel' | 'buttons';
   cockpitFovDeg?: number;
+  invertCameraLook?: boolean;
   advancedOpen?: boolean;
   params: Partial<SavedSimParams>;
 }

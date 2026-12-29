@@ -1,6 +1,6 @@
 # Mk5 GLI Web Simulation — Compiled Design Parameters & Architecture
 
-An interactive 3D web driving simulation, banked speedway experience, and real-world telemetry replay app built around the custom **Mk5 Volkswagen Jetta GLI (2006–2008, 2.0T FSI BPY Tuned, VW 02Q 6-speed manual, FWD)** exported from [`GLI Model7.blend`](../GLI%20Model7.blend), calibrated from [`combined.txt range 0 to 149248.csv`](../combined.txt%20range%200%20to%20149248.csv), and voiced with real recordings from `Audio from Jan 23/`.
+An interactive 3D web driving simulation and banked speedway experience built around the custom **Mk5 Volkswagen Jetta GLI (2006–2008, 2.0T FSI BPY Tuned, VW 02Q 6-speed manual, FWD)** exported from [`GLI Model7.blend`](../GLI%20Model7.blend), calibrated from a local VCDS + IMU + GPS log, and voiced with real exhaust recordings.
 
 For non-web intermediary format recommendations (OpenUSD, glTF, FBX, etc.) and the full catalog of `.blend` assembly rules and quirks, see [`MODEL_ASSEMBLY.md`](MODEL_ASSEMBLY.md).
 
@@ -71,7 +71,7 @@ Exported via [`tools/export_car.py`](tools/export_car.py) from `GLI Model7.blend
 | FWD XDS differential bias | `0.42` |
 
 ### 1.3 Real-Data Calibrated Powertrain (`bpy_calibrated_profile.json`)
-Extracted via [`tools/analyze_log.py`](tools/analyze_log.py) from `149,248` VCDS + IMU + GPS samples (`1,220.1 s`, `20.67 km` @ `122.3 Hz`, Apple Valley/Victorville, CA):
+Extracted via [`tools/analyze_log.py`](tools/analyze_log.py) from `149,248` VCDS + IMU + GPS samples (`1,220.1 s`, `20.67 km` @ `122.3 Hz`, ~`860 m` elevation):
 
 | Parameter | Calibrated Value | Notes |
 | --- | ---: | --- |
@@ -148,7 +148,6 @@ Layered procedural FX: K03 turbo spool whistle (`> +1.5 PSI`), diverter-valve BO
 ### 1.7 Tracks & World Modes
 - **Proving Ground** (`TestTrack.ts`): `800 × 800 m` asphalt pad, `402 m` quarter-mile strip, `15/30/45 m` skidpad circles, slalom cones, cosine speed bumps, articulation bumps, and test ramp.
 - **Banked Speedway Loop** (`BankedTrack.ts` / `BankedTrackMath.ts`): `1,205.5 m` closed stadium oval (`320 m` straights, `90 m` turn radius, `18 m` wide asphalt, progressive **`18°` banking** easing smoothly onto flat straights, red/white curbing, chevron boards, outer SAFER barrier wall-slide constraint, start/finish gantry, live lap timer). Physics fits a tilted road plane (`roadPitch`, `roadRoll`) to all 4 wheel contacts with slope/banking gravity and centripetal normal-load boost.
-- **Real Log Replay** (`TelemetryReplay.ts`): 10 Hz playback over the `20.67 km` logged route rendered as an elevated 3D asphalt ribbon (`x = -east, z = +north, y = alt - alt0`), 6 highlight bookmarks, timeline scrubber, `0.5×–4×` speeds.
 
 ### 1.8 Server & Controls
 - **Dev / Preview Server** (`vite.config.ts`): Listens on **`0.0.0.0:5173`** (preview `0.0.0.0:4173`).
@@ -156,7 +155,7 @@ Layered procedural FX: K03 turbo spool whistle (`> +1.5 PSI`), diverter-valve BO
   - `WASD` / Arrows: Drive & Steer | `Space`: Handbrake / Replay Play-Pause
   - `MMB` Drag: Orbit / look around | `Shift+MMB` / `RMB` Drag: Pan target | `Scroll` (`1.1–24 m`) / `V` (or double `MMB`): Zoom / Reset camera
   - `C`: Cycle Camera (`Chase` / **`Cockpit`** / `Hood` / `Orbit` / `Wheel`) | **`O`**: Open / Close Hood (animated `HoodPivot`)
-  - `L`: Switch Track | `T`: Drive / Real Replay | `Q`/`E`: Shift | `M`: Auto/Manual | `H`: Headlights (also dims cluster glow) | `N`/`K`: Mute / Cold Start | `R`: Reset
+  - `L`: Switch Track | `Q`/`E`: Shift | `M`: Auto/Manual | `H`: Headlights (also dims cluster glow) | `N`/`K`: Mute / Cold Start | `R`: Reset
 - **Joystick / Gamepad (`InputController.ts`)**:
   - Standard Gamepads (`Xbox/PS/Switch`): `LS` steer (`0.08` deadzone, `1.35` curve), `RT`/`LT` analog gas/brake, `A`/`B` handbrake, `LB`/`RB` shift, `X` auto/manual, `Y` camera, `RS` orbit cam, `R3` reset cam, `Start` reset car, `D-pad Up/Left/Right` lights/replay/track.
   - Generic Joysticks / Wheels: `axis 0` steer, `axis 1` throttle/brake, trigger handbrake, buttons shift/camera/reset.
@@ -166,7 +165,7 @@ Layered procedural FX: K03 turbo spool whistle (`> +1.5 PSI`), diverter-valve BO
 
 ### 1.9 GitHub Pages Deployment Readiness
 - `vite.config.ts` sets `base: './'` and all runtime fetches (`models/`, `data/`, `audio/`) flow through [`src/utils/assets.ts`](src/utils/assets.ts) (`assetUrl()`), so `dist/` deploys cleanly under any subpath (`https://<user>.github.io/<repo>/`).
-- **Important for a separate GitHub Pages repo**: `gli_car.glb` (`23.5 MB`), `real_drive_replay.json` (`1.2 MB`), and `audio/*.wav` (`0.67 MB`) are **git-ignored** in this workspace. Total `dist/` size is ~`29 MB` (incl. source maps; well under GitHub Pages' 1 GB site limit and GitHub's 100 MB per-file limit). Deploy the built `simulation/dist/` folder (e.g., via `gh-pages` or GitHub Actions artifact upload) rather than committing source `.blend`/`.csv` files.
+- **Important for a separate GitHub Pages repo**: `gli_car.glb` and `audio/*.wav` (`0.67 MB`) are **git-ignored** in this workspace (or shipped via the clean publish branch). Deploy the built `simulation/dist/` folder (e.g., via `gh-pages` or GitHub Actions artifact upload) rather than committing source `.blend`/`.csv` files.
 - **Recommended optional improvements** before public Pages launch: Draco/meshopt compress `gli_car.glb` (`23.5 MB` → ~`3–5 MB` for faster mobile loads) and compress `audio/*.wav` to `.ogg`/`.m4a`.
 
 ---
@@ -187,15 +186,14 @@ simulation/
 │   └── prepare_audio.py             # FLAC/M4A -> seamless RMS-normalized WAV loops + audio_manifest.json
 ├── public/
 │   ├── models/  (car_manifest.json tracked; gli_car.glb git-ignored)
-│   ├── data/    (bpy_calibrated_profile.json tracked; real_drive_replay.json git-ignored)
+│   ├── data/    (bpy_calibrated_profile.json, vehicle_truth.json, uncertainty_posterior.json)
 │   └── audio/   (audio_manifest.json tracked; *.wav git-ignored)
 └── src/
     ├── main.ts, style.css
     ├── audio/SoundEngine.ts
     ├── camera/CameraRig.ts
     ├── input/InputController.ts     # Keyboard + HTML5 Gamepad/Joystick
-    ├── ui/Hud.ts                    # Cluster, tuning drawer, paint swatches, replay bar
-    ├── replay/TelemetryReplay.ts
+    ├── ui/Hud.ts                    # Cluster, tuning drawer, paint swatches
     ├── world/ (TestTrack.ts, BankedTrackMath.ts, BankedTrack.ts)
     └── vehicle/ (VehicleConfig.ts, CarShaders.ts, Powertrain.ts, VehicleDynamics.ts, CarModel.ts, __verify_sim.ts)
 ```

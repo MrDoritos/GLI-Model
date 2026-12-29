@@ -11,7 +11,7 @@ Usage:
     python3 tools/fit_vehicle_truth.py --seed-defaults
     python3 tools/fit_vehicle_truth.py
     python3 tools/fit_vehicle_truth.py --dry-run --diff
-    python3 tools/fit_vehicle_truth.py --ingest-dashcam tmp/dashcam/2026_1127_113506/processed
+    python3 tools/fit_vehicle_truth.py --ingest-dashcam tmp/dashcam/dashcam_session_a/processed
     python3 tools/fit_vehicle_truth.py --ingest-file data/sessions/cat_scale.json
     python3 tools/fit_vehicle_truth.py --self-test
 """
@@ -574,7 +574,7 @@ def extract_dashcam_observations(dashcam_processed_dir: Path) -> List[Dict[str, 
     rows = list(csv.DictReader(cv_csv.open(encoding="utf-8")))
     report = json.loads(rep_json.read_text(encoding="utf-8")) if rep_json.exists() else {}
     trio_id = str(report.get("trio_id") or dashcam_processed_dir.parent.name)
-    # Parse date from trio id like 2026_1127_113506
+    # Parse date from trio id like dashcam_session_a
     obs_date = "2026-11-27"
     parts = trio_id.split("_")
     if len(parts) >= 2 and len(parts[0]) == 4 and len(parts[1]) == 4:
@@ -588,7 +588,7 @@ def extract_dashcam_observations(dashcam_processed_dir: Path) -> List[Dict[str, 
         except ValueError:
             return None
 
-    # Turn windows for 2026_1127_113506 (generalizable to events.json later)
+    # Turn windows for dashcam_session_a (generalizable to events.json later)
     windows = [
         ("turn1", 84, 90, 81, "Left turn 1 (t=84..90s vs t=81s baseline)"),
         ("turn2", 130, 135, 125, "Left turn 2 (t=130..135s vs t=125s baseline)"),
@@ -798,7 +798,7 @@ def build_seed_observations(sim_dir: Path) -> List[Dict[str, Any]]:
     ))
 
     # Optional: seed dashcam turn roll observations if staged locally
-    dashcam_dir = sim_dir / "tmp" / "dashcam" / "2026_1127_113506" / "processed"
+    dashcam_dir = sim_dir / "tmp" / "dashcam" / "dashcam_session_a" / "processed"
     if (dashcam_dir / "telemetry_cv.csv").exists():
         obs.extend(extract_dashcam_observations(dashcam_dir))
 

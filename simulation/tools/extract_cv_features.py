@@ -23,8 +23,8 @@ Outputs written into <data_dir>:
   - manifest.json         (updated with phase2_cv metadata & column schemas)
 
 Usage:
-    python3 tools/extract_cv_features.py --trio-dir tmp/dashcam/2026_1127_113506
-    python3 tools/extract_cv_features.py --trio-dir tmp/dashcam/2026_1127_113506 --rate-hz 5
+    python3 tools/extract_cv_features.py --trio-dir tmp/dashcam/dashcam_session_a
+    python3 tools/extract_cv_features.py --trio-dir tmp/dashcam/dashcam_session_a --rate-hz 5
 """
 
 from __future__ import annotations
@@ -373,13 +373,14 @@ class EmblemSteeringTracker:
         self.base_grad = _grad_mag(base_patch) * self.mask
 
         # Precompute rotated templates for -180..+174 deg
-        # Positive angle in our convention = LEFT turn = CLOCKWISE in interior camera image
+        # Positive angle in our convention = LEFT turn = CCW in interior camera image
+        # (empirically verified against GPS yaw on all clips and wheel-face LK flow).
         self.angles = list(range(-180, 180, coarse_step))
         self.templates: List[np.ndarray] = []
         center = (float(self.patch_r), float(self.patch_r))
         for ang in self.angles:
-            # OpenCV getRotationMatrix2D positive angle = CCW; negate so +ang = CW = LEFT turn
-            M = cv2.getRotationMatrix2D(center, -ang, 1.0)
+            # OpenCV getRotationMatrix2D positive angle = CCW on screen = LEFT turn
+            M = cv2.getRotationMatrix2D(center, ang, 1.0)
             rot = cv2.warpAffine(
                 self.base_grad, M, (self.patch_sz, self.patch_sz), flags=cv2.INTER_LINEAR, borderValue=0.0
             )
@@ -667,8 +668,6 @@ def main() -> None:
     # Step 2: Single sequential pass across all cameras at target rate
     prev_f: Optional[np.ndarray] = None
     prev_r: Optional[np.ndarray] = None
-    pitch_state = 0.0
-    roll_state = 0.0
     decay = math.exp(-eff_dt / max(args.tau_s, 0.25))
 
     def read_gray_at(cap: Optional[cv2.VideoCapture], frame_idx: int) -> Optional[np.ndarray]:
@@ -686,7 +685,7 @@ def main() -> None:
         for _ in range(skip):
             cap.grab()
 
-    cv_rows: List[Dict[str, Any]] = []
+    raw_samples: List[Dict[str, Any]] = []
     for si, f_idx in enumerate(sample_frames):
         t_s = round(f_idx / src_fps, 3)
         gf = read_gray_at(cap_f, f_idx)
@@ -716,7 +715,88 @@ def main() -> None:
         prev_f = gf if fq >= args.min_quality else None
         prev_r = gr if rq >= args.min_quality else None
 
-        # Fuse Front & Rear (with agreement check)
+        # Steering wheel emblem tracking (gated by interior quality & correlation confidence)
+        steer_ang: Optional[float] = None
+        steer_conf = 0.0
+        if gi is not None and wheel_tracker is not None and iq >= args.min_quality:
+            steer_ang, steer_conf, _, _ = wheel_tracker.track(gi, min_conf=args.min_steer_conf)
+            if steer_ang is None:
+                wheel_tracker.last_ang = None  # Avoid stale unwrap after occlusion gap
+
+        raw_samples.append(
+            {
+                "t_s": t_s,
+                "fq": fq, "fflags": fflags,
+                "iq": iq, "iflags": iflags,
+                "rq": rq, "rflags": rflags,
+                "f_yaw": f_yaw, "f_pit": f_pit, "f_rol": f_rol, "f_conf": f_conf,
+                "r_yaw": r_yaw, "r_pit": r_pit, "r_rol": r_rol, "r_conf": r_conf,
+                "steer_ang": steer_ang, "steer_conf": steer_conf,
+            }
+        )
+
+    for c in (cap_f, cap_i, cap_r):
+        if c is not None:
+            c.release()
+
+    # Step 2b: Estimate & decouple per-camera pitch-tilt yaw->roll leak
+    # A camera pitched by theta leaks sin(theta) * yaw_rate into raw affine roll.
+    def fit_yaw_roll_leak(yaw_key: str, rol_key: str, conf_key: str) -> Dict[str, Any]:
+        pairs = [
+            (s[yaw_key], s[rol_key])
+            for s in raw_samples
+            if s[yaw_key] is not None and s[rol_key] is not None and s[conf_key] >= 0.35
+        ]
+        n = len(pairs)
+        if n < 20:
+            return {"samples": n, "applied": False, "slope": 0.0, "intercept_dps": 0.0, "corr": None, "implied_tilt_deg": 0.0}
+        ys = np.array([p[0] for p in pairs], dtype=np.float64)
+        rs = np.array([p[1] for p in pairs], dtype=np.float64)
+        if float(np.std(ys)) < 2.0 or float(np.std(rs)) < 1e-6:
+            return {"samples": n, "applied": False, "slope": 0.0, "intercept_dps": 0.0, "corr": None, "implied_tilt_deg": 0.0}
+        slope, intercept = np.polyfit(ys, rs, 1)
+        corr = float(np.corrcoef(ys, rs)[0, 1])
+        applied = bool(abs(corr) >= 0.25 and abs(slope) >= 0.04)
+        eff_slope = float(max(-0.40, min(0.40, slope))) if applied else 0.0
+        tilt_deg = math.degrees(math.asin(max(-1.0, min(1.0, float(slope)))))
+        return {
+            "samples": n,
+            "applied": applied,
+            "slope": round(eff_slope, 4),
+            "raw_slope": round(float(slope), 4),
+            "intercept_dps": round(float(intercept), 3),
+            "corr": round(corr, 3),
+            "implied_tilt_deg": round(tilt_deg, 2),
+        }
+
+    decouple_f = fit_yaw_roll_leak("f_yaw", "f_rol", "f_conf")
+    decouple_r = fit_yaw_roll_leak("r_yaw", "r_rol", "r_conf")
+    pitch_tilt_decoupling = {"front": decouple_f, "rear": decouple_r}
+    for cam_name, dinfo in pitch_tilt_decoupling.items():
+        if dinfo["applied"]:
+            print(
+                f"  pitch-tilt decoupled ({cam_name}): slope={dinfo['slope']:+.4f} "
+                f"(tilt≈{dinfo['implied_tilt_deg']:+.2f} deg, r={dinfo['corr']:+.3f}, n={dinfo['samples']})"
+            )
+
+    # Step 2c: Fuse decoupled Front & Rear signals and run high-pass integrator
+    pitch_state = 0.0
+    roll_state = 0.0
+    cv_rows: List[Dict[str, Any]] = []
+    for s in raw_samples:
+        t_s = s["t_s"]
+        fq, fflags = s["fq"], s["fflags"]
+        iq, iflags = s["iq"], s["iflags"]
+        rq, rflags = s["rq"], s["rflags"]
+        f_yaw, f_pit, f_rol, f_conf = s["f_yaw"], s["f_pit"], s["f_rol"], s["f_conf"]
+        r_yaw, r_pit, r_rol, r_conf = s["r_yaw"], s["r_pit"], s["r_rol"], s["r_conf"]
+        steer_ang, steer_conf = s["steer_ang"], s["steer_conf"]
+
+        if decouple_f["applied"] and f_yaw is not None and f_rol is not None:
+            f_rol = f_rol - decouple_f["slope"] * f_yaw
+        if decouple_r["applied"] and r_yaw is not None and r_rol is not None:
+            r_rol = r_rol - decouple_r["slope"] * r_yaw
+
         fused_yaw: Optional[float] = None
         fused_pit: Optional[float] = None
         fused_rol: Optional[float] = None
@@ -758,14 +838,6 @@ def main() -> None:
             out_pit = None
             out_rol = None
 
-        # Steering wheel emblem tracking (gated by interior quality & correlation confidence)
-        steer_ang: Optional[float] = None
-        steer_conf = 0.0
-        if gi is not None and wheel_tracker is not None and iq >= args.min_quality:
-            steer_ang, steer_conf, _, _ = wheel_tracker.track(gi, min_conf=args.min_steer_conf)
-            if steer_ang is None:
-                wheel_tracker.last_ang = None  # Avoid stale unwrap after occlusion gap
-
         row: Dict[str, Any] = interp_base(base_ts, base_rows, t_s) if base_rows else {}
         row["t_s"] = t_s
 
@@ -801,10 +873,6 @@ def main() -> None:
             }
         )
         cv_rows.append(row)
-
-    for c in (cap_f, cap_i, cap_r):
-        if c is not None:
-            c.release()
 
     # Step 3: Write high-res telemetry_cv.csv
     cv_cols = list(base_cols) if base_cols else ["t_s"]
@@ -918,6 +986,7 @@ def main() -> None:
         "corr_visual_yaw_vs_gps_yaw": _safe_corr(vis_yaw_pts, gps_yaw_pts),
         "corr_steer_est_vs_gps_yaw": _safe_corr(steer_est_pts, steer_est_gps_pts),
         "corr_steer_angle_vs_gps_yaw": _safe_corr(steer_pts, steer_gps_pts),
+        "pitch_tilt_decoupling": pitch_tilt_decoupling,
         "wheel_roi": wheel_roi_info,
         "parameters": {
             "hfov_deg": args.hfov_deg,

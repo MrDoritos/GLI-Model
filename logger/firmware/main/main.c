@@ -460,6 +460,7 @@ static void can_task(void *arg) {
     static const uint8_t CAROUSEL_GROUPS[] = { 118, 4, 3, 20, 32, 106, 113 };
     uint32_t carousel_idx = 0;
     uint64_t last_carousel_us = esp_timer_get_time();
+    uint64_t grp_skip_until_us[256] = { 0 }; /* Auto-skip unsupported groups (e.g. 130/134) for 30 s */
     bool scan_pending = (CAN_TP20_SCAN_ALL != 0);
     /* Zero-recompile trigger: holding GPIO1 LOW during startup requests a 001..255 ECU group scan
      * (GPIO1 is configured once in app_main() before tasks start). */
@@ -677,19 +678,37 @@ static void can_task(void *arg) {
                 }
             }
             if (!is_carousel) {
-                gslot = (uint8_t)(tp20_grp_idx++ % gcount);
-                grp = active_groups[gslot];
-                bmask = active_masks[gslot];
+                /* Pick next core group that isn't currently backed off as unsupported */
+                bool found_slot = false;
+                for (uint8_t tries = 0; tries < gcount; tries++) {
+                    uint8_t cand_slot = (uint8_t)(tp20_grp_idx++ % gcount);
+                    uint8_t cand_grp = active_groups[cand_slot];
+                    if (poll_now >= grp_skip_until_us[cand_grp]) {
+                        gslot = cand_slot;
+                        grp = cand_grp;
+                        bmask = active_masks[cand_slot];
+                        found_slot = true;
+                        break;
+                    }
+                }
+                if (!found_slot) {
+                    /* All selected groups unsupported — retry group 0 slowly without killing link */
+                    gslot = 0;
+                    grp = active_groups[0];
+                    bmask = active_masks[0];
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                }
             }
             kwp_group_reply_t rep;
             /* Hold TP 2.0 txn lock across the entire request->4-frame reply so SD never interrupts mid-reply */
             app_tp20_txn_lock();
-            bool got_grp = tp20_read_group(&can, &tp20, grp, &rep);
+            tp20_res_t grp_res = tp20_read_group_ex(&can, &tp20, grp, &rep);
             app_tp20_txn_unlock();
             if (app_sd_wants_bus()) {
                 vTaskDelay(pdMS_TO_TICKS(2));
             }
-            if (got_grp && rep.cell_count >= 1) {
+            if (grp_res == TP20_RES_OK && rep.cell_count >= 1) {
+                grp_skip_until_us[grp] = 0;
                 tp20_fail_streak = 0;
                 rx_count++;
                 uint64_t ts = esp_timer_get_time();
@@ -800,6 +819,10 @@ static void can_task(void *arg) {
                 }
                 app_state_unlock();
                 log_ring_push(&rec);
+            } else if (grp_res == TP20_RES_UNSUP) {
+                /* Group unsupported by ECU (e.g. 130/134/230) — back off THIS group for 30 s, keep session alive! */
+                grp_skip_until_us[grp] = esp_timer_get_time() + 30000000ULL;
+                ESP_LOGW(TAG, "Group %03u unsupported/empty — skipping for 30 s (keeping TP20 alive)", grp);
             } else if (++tp20_fail_streak >= 2) {
                 ESP_LOGW(TAG, "TP20 session lost, reconnecting...");
                 tp20.connected = false;

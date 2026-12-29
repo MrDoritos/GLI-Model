@@ -5,7 +5,7 @@ Usage:
     python3 tools/analyze_log.py [--input "../combined.txt range 0 to 149248.csv"]
                                  [--manifest public/models/car_manifest.json]
                                  [--profile-out public/data/bpy_calibrated_profile.json]
-                                 [--replay-out public/data/real_drive_replay.json]
+                                 [--replay-out tmp/local_replay.json]
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--input", type=Path, default=repo_root / "combined.txt range 0 to 149248.csv")
     p.add_argument("--manifest", type=Path, default=sim_dir / "public" / "models" / "car_manifest.json")
     p.add_argument("--profile-out", type=Path, default=sim_dir / "public" / "data" / "bpy_calibrated_profile.json")
-    p.add_argument("--replay-out", type=Path, default=sim_dir / "public" / "data" / "real_drive_replay.json")
+    p.add_argument("--replay-out", type=Path, default=sim_dir / "public" / "data" / "local_replay.json")
     p.add_argument("--replay-hz", type=float, default=10.0)
     return p.parse_args()
 
@@ -165,7 +165,7 @@ def build_engine_curves(
     wot = (ped > 82.0) & (thr > 78.0) & (spd_aligned > 5.0)
     wot_accel = wot & (a_long > 0.35)
 
-    # Approximate air density at log elevation (Apple Valley ~860 m)
+    # Approximate air density at log elevation (~860 m)
     rho = 1.225 * math.exp(-elevation_m / 8500.0)
     mass_kg = 1520.0  # Mk5 GLI curb + driver + gear
     CdA = 0.31 * 2.22

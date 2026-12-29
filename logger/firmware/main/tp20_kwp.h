@@ -28,11 +28,18 @@ typedef struct {
     kwp_cell_t cells[8];
 } kwp_group_reply_t;
 
+typedef enum {
+    TP20_RES_OK = 0,
+    TP20_RES_UNSUP,    /* ECU answered ACK/NRC but group is unsupported — link still alive! */
+    TP20_RES_LINK_ERR, /* No ACK / A8 disconnect / real transport failure */
+} tp20_res_t;
+
 /* Opens 01-Engine (app=0x01) TP 2.0 channel, starts KWP session 0x89, and enables Turbo (0x83 0x03). */
 bool tp20_open_engine(mcp2515_t *can, tp20_session_t *s, bool enable_turbo);
 
 /* Sends KWP2000 0x21 <group> and receives/decodes the full multi-frame 0x61 <group> reply. */
 bool tp20_read_group(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group_reply_t *out);
+tp20_res_t tp20_read_group_ex(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group_reply_t *out);
 
 /* Sends A3 keep-alive ping and waits for A1 reply. */
 bool tp20_keepalive(mcp2515_t *can, tp20_session_t *s);

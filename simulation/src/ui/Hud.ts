@@ -6,7 +6,6 @@ import {
   getTruthParamMap,
   summarizeVehicleTruth,
   type DsgMode,
-  type ReplayBookmark,
   type TransmissionType,
   type VehicleConfig,
   type VehicleTruth,
@@ -36,13 +35,6 @@ function describeArc(cx: number, cy: number, r: number, startAngle: number, endA
   return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
 }
 
-function formatTime(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-}
-
 export class Hud {
   private readonly mphEl = document.getElementById('hud-mph')!;
   private readonly kmhEl = document.getElementById('hud-kmh')!;
@@ -62,7 +54,6 @@ export class Hud {
   private readonly lightsEl = document.getElementById('hud-lights')!;
   private readonly gamepadEl = document.getElementById('hud-gamepad')!;
   private readonly calibratedEl = document.getElementById('hud-calibrated')!;
-  private readonly modeToggleBtn = document.getElementById('btn-mode-toggle') as HTMLButtonElement;
   private readonly trackToggleBtn = document.getElementById('btn-track-toggle') as HTMLButtonElement;
   private readonly hoodToggleBtn = document.getElementById('btn-hood-toggle') as HTMLButtonElement;
   private readonly soundToggleBtn = document.getElementById('btn-sound-toggle') as HTMLButtonElement;
@@ -86,13 +77,6 @@ export class Hud {
   private readonly needleEl = document.getElementById('tach-needle')!;
   private readonly activeArcEl = document.getElementById('tach-arc-active')!;
 
-  // Replay elements
-  private readonly replayBar = document.getElementById('replay-bar')!;
-  private readonly replayPlayBtn = document.getElementById('replay-play-btn') as HTMLButtonElement;
-  private readonly replayTimeEl = document.getElementById('replay-time')!;
-  private readonly replayScrubber = document.getElementById('replay-scrubber') as HTMLInputElement;
-  private readonly replayBookmarksEl = document.getElementById('replay-bookmarks')!;
-
   // Paint picker elements
   private readonly paintNameEl = document.getElementById('hud-paint-name')!;
   private readonly paintSwatchesEl = document.getElementById('paint-swatches')!;
@@ -100,7 +84,6 @@ export class Hud {
 
   private readonly wheelSuspEls = {} as Record<WheelId, HTMLElement>;
   private readonly wheelSlipEls = {} as Record<WheelId, HTMLElement>;
-  private isScrubbing = false;
 
   // Mobile landscape & touch control elements
   private readonly mobMphEl = document.getElementById('mob-mph')!;
@@ -127,10 +110,6 @@ export class Hud {
     }
 
     this.initTachometer();
-  }
-
-  public wireModeToggle(handler: () => void): void {
-    this.modeToggleBtn.addEventListener('click', handler);
   }
 
   public wireTrackToggle(handler: () => void): void {
@@ -334,7 +313,7 @@ export class Hud {
     }
 
     const stages: Record<string, { boost: number; power: number; spool: number; redline: number; shift: number }> = {
-      stock: { boost: 0.64, power: 0.78, spool: 2.6, redline: 6500, shift: 0.45 },
+      stock: { boost: 0.72, power: 0.90, spool: 2.6, redline: 6500, shift: 0.45 },
       logged: {
         boost: 1.0,
         power: 1.0,
@@ -342,8 +321,8 @@ export class Hud {
         redline: baseCfg.redlineRpm,
         shift: baseCfg.shiftDurationS,
       },
-      k04: { boost: 1.28, power: 1.32, spool: 3.3, redline: 7200, shift: 0.24 },
-      stage3: { boost: 1.56, power: 1.58, spool: 4.0, redline: 7600, shift: 0.16 },
+      k04: { boost: 1.28, power: 1.14, spool: 3.3, redline: 7200, shift: 0.24 },
+      stage3: { boost: 1.56, power: 1.26, spool: 4.0, redline: 7600, shift: 0.16 },
     };
     const stageBtns = Array.from(document.querySelectorAll('#engine-presets .chip-btn')) as HTMLButtonElement[];
     for (const btn of stageBtns) {
@@ -804,7 +783,8 @@ export class Hud {
     onShadowsToggle: (enabled: boolean) => void;
     onEngineAnim: (mode: EngineAnimMode) => void;
     onCabinFov?: (deg: number) => void;
-  }): { setCabinFovUi: (deg: number) => void } {
+    onInvertLook?: (invertBoth: boolean) => void;
+  }): { setCabinFovUi: (deg: number) => void; setInvertLookUi: (invertBoth: boolean) => void } {
     const chkInterior = document.getElementById('chk-layer-interior') as HTMLInputElement;
     const chkDetail = document.getElementById('chk-layer-detail') as HTMLInputElement;
     const chkExhaust = document.getElementById('chk-layer-exhaust') as HTMLInputElement;
@@ -813,16 +793,23 @@ export class Hud {
     const chkShadows = document.getElementById('chk-layer-shadows') as HTMLInputElement;
     const elCabinFov = document.getElementById('tune-cabin-fov') as HTMLInputElement;
     const vCabinFov = document.getElementById('val-cabin-fov')!;
+    const chkInvertLook = document.getElementById('chk-invert-look') as HTMLInputElement;
 
     const setCabinFovUi = (deg: number) => {
       const clamped = Math.max(45, Math.min(110, Math.round(deg)));
       elCabinFov.value = String(clamped);
       vCabinFov.textContent = `${clamped}°`;
     };
+    const setInvertLookUi = (invertBoth: boolean) => {
+      chkInvertLook.checked = invertBoth;
+    };
     elCabinFov.addEventListener('input', () => {
       const deg = Math.max(45, Math.min(110, Math.round(parseFloat(elCabinFov.value))));
       vCabinFov.textContent = `${deg}°`;
       callbacks.onCabinFov?.(deg);
+    });
+    chkInvertLook.addEventListener('change', () => {
+      callbacks.onInvertLook?.(chkInvertLook.checked);
     });
 
     const syncCheckboxes = (layers: RenderLayerVisibility, shadows?: boolean) => {
@@ -875,7 +862,7 @@ export class Hud {
       });
     }
 
-    return { setCabinFovUi };
+    return { setCabinFovUi, setInvertLookUi };
   }
 
   public wirePaintControls(
@@ -913,52 +900,6 @@ export class Hud {
     });
   }
 
-  public wireReplayControls(callbacks: {
-    onTogglePlay: () => void;
-    onSeek: (sec: number) => void;
-    onSpeed: (mult: number) => void;
-    onBookmark: (index: number) => void;
-  }): void {
-    this.replayPlayBtn.addEventListener('click', callbacks.onTogglePlay);
-    this.replayScrubber.addEventListener('pointerdown', () => {
-      this.isScrubbing = true;
-    });
-    this.replayScrubber.addEventListener('pointerup', () => {
-      this.isScrubbing = false;
-    });
-    this.replayScrubber.addEventListener('input', () => {
-      callbacks.onSeek(parseFloat(this.replayScrubber.value));
-    });
-
-    const speedButtons = Array.from(document.querySelectorAll('.speed-btn')) as HTMLButtonElement[];
-    for (const btn of speedButtons) {
-      btn.addEventListener('click', () => {
-        const spd = parseFloat(btn.dataset.speed ?? '1');
-        for (const other of speedButtons) other.classList.remove('active');
-        btn.classList.add('active');
-        callbacks.onSpeed(spd);
-      });
-    }
-
-    this.onBookmarkCallback = callbacks.onBookmark;
-  }
-
-  private onBookmarkCallback: ((index: number) => void) | null = null;
-
-  public populateBookmarks(bookmarks: ReplayBookmark[], durationSec: number): void {
-    this.replayScrubber.max = `${durationSec.toFixed(1)}`;
-    this.replayBookmarksEl.innerHTML = '';
-    bookmarks.forEach((bm, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'bookmark-pill';
-      btn.textContent = `${bm.label} (${formatTime(bm.startSec)})`;
-      btn.title = bm.summary;
-      btn.addEventListener('click', () => this.onBookmarkCallback?.(idx));
-      this.replayBookmarksEl.appendChild(btn);
-    });
-  }
-
   public setCalibrated(active: boolean): void {
     this.calibratedEl.classList.toggle('hidden', !active);
   }
@@ -967,24 +908,6 @@ export class Hud {
     this.gamepadEl.classList.toggle('hidden', !id);
     if (id) {
       this.gamepadEl.title = id;
-    }
-  }
-
-  public setAppMode(mode: 'drive' | 'replay'): void {
-    const isReplay = mode === 'replay';
-    this.modeToggleBtn.textContent = isReplay ? 'REPLAY MODE' : 'DRIVE MODE';
-    this.modeToggleBtn.classList.toggle('replay-active', isReplay);
-    this.replayBar.classList.toggle('hidden', !isReplay);
-    if (isReplay) {
-      this.transModeEl.textContent = 'LOGGED 6MT';
-    }
-  }
-
-  public updateReplayBar(currentSec: number, durationSec: number, playing: boolean): void {
-    this.replayPlayBtn.textContent = playing ? 'PAUSE' : 'PLAY';
-    this.replayTimeEl.textContent = `${formatTime(currentSec)} / ${formatTime(durationSec)}`;
-    if (!this.isScrubbing) {
-      this.replayScrubber.value = `${currentSec.toFixed(1)}`;
     }
   }
 
@@ -1430,7 +1353,7 @@ export class Hud {
     this.touchBtnLights.classList.toggle('active', on);
   }
 
-  public update(t: VehicleTelemetry, mode: 'drive' | 'replay'): void {
+  public update(t: VehicleTelemetry): void {
     const mphStr = `${Math.round(t.mph)}`;
     const rpmStr = `${Math.round(t.rpm)}`;
     const gearStr = t.gear === -1 ? 'R' : t.gear === 0 ? 'N' : `${t.gear}`;
@@ -1445,17 +1368,15 @@ export class Hud {
     this.mobGearEl.textContent = gearStr;
     this.mobBoostEl.textContent = boostStr;
 
-    if (mode === 'drive') {
-      if (t.transmissionType === 'dsg') {
-        const modeLbl = `DSG-${t.dsgMode ?? 'S'}`;
-        this.transModeEl.textContent = t.launchControlActive ? `${modeLbl} · LAUNCH` : modeLbl;
-        this.touchBtnAuto.textContent = modeLbl;
-        this.touchBtnAuto.classList.toggle('active', t.dsgMode !== 'M');
-      } else {
-        this.transModeEl.textContent = t.autoMode ? 'AUTO' : 'MANUAL';
-        this.touchBtnAuto.textContent = t.autoMode ? 'AUTO' : 'MAN';
-        this.touchBtnAuto.classList.toggle('active', t.autoMode);
-      }
+    if (t.transmissionType === 'dsg') {
+      const modeLbl = `DSG-${t.dsgMode ?? 'S'}`;
+      this.transModeEl.textContent = t.launchControlActive ? `${modeLbl} · LAUNCH` : modeLbl;
+      this.touchBtnAuto.textContent = modeLbl;
+      this.touchBtnAuto.classList.toggle('active', t.dsgMode !== 'M');
+    } else {
+      this.transModeEl.textContent = t.autoMode ? 'AUTO' : 'MANUAL';
+      this.touchBtnAuto.textContent = t.autoMode ? 'AUTO' : 'MAN';
+      this.touchBtnAuto.classList.toggle('active', t.autoMode);
     }
 
     this.boostEl.textContent = boostStr;

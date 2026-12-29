@@ -32,6 +32,7 @@ export class CameraRig {
   private userPitchOffset = 0;
   private userZoomDist = 6.4;
   private cockpitFovDeg = 68;
+  private invertLookBoth = false;
   private panOffset = new THREE.Vector3();
 
   private draggingMode: 'none' | 'orbit' | 'pan' = 'none';
@@ -101,6 +102,24 @@ export class CameraRig {
     return this.cockpitFovDeg;
   }
 
+  public setInvertLook(invertBoth: boolean): void {
+    this.invertLookBoth = invertBoth;
+  }
+
+  public isInvertLook(): boolean {
+    return this.invertLookBoth;
+  }
+
+  private applyLookDelta(dx: number, dy: number): void {
+    const inv = this.invertLookBoth ? -1 : 1;
+    // Cabin view uses inverted Y by default so dragging/pushing UP looks UP;
+    // toggling invertLookBoth flips both X and Y axes together across all views.
+    const yawSign = -1 * inv;
+    const pitchSign = (this.mode === 'cockpit' ? -1 : 1) * inv;
+    this.userYawOffset += yawSign * dx;
+    this.userPitchOffset = clamp(this.userPitchOffset + pitchSign * dy, -1.52, 1.52);
+  }
+
   public setMode(mode: CameraMode): void {
     this.mode = mode;
     if (mode === 'chase') {
@@ -138,11 +157,10 @@ export class CameraRig {
   }
 
   public applyGamepadOrbit(dt: number, orbitX: number, orbitY: number): void {
-    if (Math.abs(orbitX) > 0.01) {
-      this.userYawOffset -= orbitX * dt * 2.2;
-    }
-    if (Math.abs(orbitY) > 0.01) {
-      this.userPitchOffset = clamp(this.userPitchOffset + orbitY * dt * 1.4, -1.52, 1.52);
+    const dx = Math.abs(orbitX) > 0.01 ? orbitX * dt * 2.2 : 0;
+    const dy = Math.abs(orbitY) > 0.01 ? orbitY * dt * 1.4 : 0;
+    if (dx !== 0 || dy !== 0) {
+      this.applyLookDelta(dx, dy);
     }
   }
 
@@ -193,8 +211,7 @@ export class CameraRig {
     this.lastY = e.clientY;
 
     if (this.draggingMode === 'orbit') {
-      this.userYawOffset -= dx * 0.0065;
-      this.userPitchOffset = clamp(this.userPitchOffset + dy * 0.0055, -1.52, 1.52);
+      this.applyLookDelta(dx * 0.0065, dy * 0.0055);
     } else if (this.draggingMode === 'pan') {
       const panScale = 0.0032 * this.userZoomDist;
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
@@ -248,8 +265,7 @@ export class CameraRig {
       if (Math.hypot(e.clientX - this.touchDownX, e.clientY - this.touchDownY) > 18) {
         this.touchMoved = true;
       }
-      this.userYawOffset -= dx * 0.0075;
-      this.userPitchOffset = clamp(this.userPitchOffset + dy * 0.006, -1.52, 1.52);
+      this.applyLookDelta(dx * 0.0075, dy * 0.006);
     } else if (this.activeTouches.size === 2) {
       const pts = Array.from(this.activeTouches.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -291,29 +307,38 @@ export class CameraRig {
     speedMs: number,
     roadRoll = 0,
     roll = 0,
+    bodyQuat?: [number, number, number, number],
+    rideHeightOffsetM = 0,
   ): void {
     const sinY = Math.sin(yaw);
     const cosY = Math.cos(yaw);
     const fwdX = sinY;
     const fwdZ = cosY;
-    const leftX = cosY;
-    const leftZ = -sinY;
 
-    const desiredNear = this.mode === 'cockpit' ? 0.04 : 0.25;
+    const desiredNear = this.mode === 'cockpit' ? 0.04 : this.mode === 'hood' ? 0.08 : 0.25;
     if (Math.abs(this.camera.near - desiredNear) > 0.005) {
       this.camera.near = desiredNear;
       this.camera.updateProjectionMatrix();
     }
 
+    // Match CarModel.root.quaternion identically whenever 6-DOF bodyQuat is available
+    const setBodyQuat = (scaleEuler = 1.0): void => {
+      if (bodyQuat) {
+        this.tmpQuat.set(bodyQuat[0], bodyQuat[1], bodyQuat[2], bodyQuat[3]).normalize();
+      } else {
+        this.tmpEuler.set(roadPitch, yaw, roadRoll);
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpChassisEuler.set(pitch * scaleEuler, 0, roll * scaleEuler);
+        this.tmpChassisQuat.setFromEuler(this.tmpChassisEuler);
+        this.tmpQuat.multiply(this.tmpChassisQuat);
+      }
+    };
+
     if (this.mode === 'cockpit') {
-      this.tmpEuler.set(roadPitch, yaw, roadRoll);
-      this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpChassisEuler.set(pitch * 0.6, 0, roll * 0.6);
-      this.tmpChassisQuat.setFromEuler(this.tmpChassisEuler);
-      this.tmpQuat.multiply(this.tmpChassisQuat);
+      setBodyQuat(0.6);
 
       this.tmpVec.copy(this.driverEyeLocal);
-      this.tmpVec.y += heave * 0.6;
+      this.tmpVec.y += bodyQuat ? rideHeightOffsetM : heave * 0.6;
       this.tmpVec.applyQuaternion(this.tmpQuat);
       this.camera.position.set(x + this.tmpVec.x, y + this.tmpVec.y, z + this.tmpVec.z);
 
@@ -336,20 +361,26 @@ export class CameraRig {
       return;
     }
 
-    this.camera.up.set(0, 1, 0);
-
     if (this.mode === 'hood') {
-      const lookYaw = yaw + this.userYawOffset;
-      const lx = Math.sin(lookYaw);
-      const lz = Math.cos(lookYaw);
-      // Positioned cleanly ahead of Windshield.001 (z <= 1.172) and above Hood crest (y <= 0.947)
-      this.desiredPos.set(x + fwdX * 1.35, y + 1.06 + heave, z + fwdZ * 1.35);
-      this.desiredLook.set(
-        this.desiredPos.x + lx * 14,
-        this.desiredPos.y - 0.14 - (pitch + roadPitch) * 12 - this.userPitchOffset * 6,
-        this.desiredPos.z + lz * 14,
+      setBodyQuat(1.0);
+
+      // Anchor in exact car-local coordinates (ahead of Windshield.001 z<=1.172, above Hood crest y<=0.947)
+      this.tmpVec.set(0, 1.06 + (bodyQuat ? rideHeightOffsetM : heave), 1.35);
+      this.tmpVec.applyQuaternion(this.tmpQuat);
+      this.desiredPos.set(x + this.tmpVec.x, y + this.tmpVec.y, z + this.tmpVec.z);
+
+      const lookYaw = this.userYawOffset;
+      const lookPitch = clamp(-0.14 - this.userPitchOffset * 0.42, -1.35, 1.35);
+      this.tmpFwd.set(
+        Math.sin(lookYaw) * Math.cos(lookPitch),
+        Math.sin(lookPitch),
+        Math.cos(lookYaw) * Math.cos(lookPitch),
       );
+      this.tmpFwd.applyQuaternion(this.tmpQuat);
+      this.tmpUp.set(0, 1, 0).applyQuaternion(this.tmpQuat);
+      this.camera.up.copy(this.tmpUp);
       this.camera.position.copy(this.desiredPos);
+      this.desiredLook.copy(this.desiredPos).addScaledVector(this.tmpFwd, 14);
       this.camera.lookAt(this.desiredLook);
       if (Math.abs(this.camera.fov - 66) > 0.1) {
         this.camera.fov = 66;
@@ -358,19 +389,28 @@ export class CameraRig {
       return;
     }
 
+    this.camera.up.set(0, 1, 0);
+
     if (this.mode === 'wheel') {
       const dist = clamp(this.userZoomDist, 1.8, 8.0);
       const ang = this.userYawOffset;
-      const baseX = x + leftX * 0.78 + fwdX * 1.28;
-      const baseZ = z + leftZ * 0.78 + fwdZ * 1.28;
-      const sideX = leftX * Math.cos(ang) + fwdX * Math.sin(ang);
-      const sideZ = leftZ * Math.cos(ang) + fwdZ * Math.sin(ang);
+      setBodyQuat(1.0);
+
+      // Anchor strictly to the front-left wheel hub in car-local space (matches flips & steep inclines)
+      this.tmpVec.set(0.78, 0.34 + (bodyQuat ? rideHeightOffsetM : 0), 1.28);
+      this.tmpVec.applyQuaternion(this.tmpQuat);
+      const baseX = x + this.tmpVec.x;
+      const baseY = y + this.tmpVec.y;
+      const baseZ = z + this.tmpVec.z;
+
+      this.tmpFwd.set(Math.cos(ang), Math.sin(this.userPitchOffset), Math.sin(ang)).normalize();
+      this.tmpFwd.applyQuaternion(this.tmpQuat);
       this.desiredPos.set(
-        baseX + sideX * dist + this.panOffset.x,
-        Math.max(y + 0.18, y + 0.36 + Math.sin(this.userPitchOffset) * dist + this.panOffset.y),
-        baseZ + sideZ * dist + this.panOffset.z,
+        baseX + this.tmpFwd.x * dist + this.panOffset.x,
+        baseY + this.tmpFwd.y * dist + this.panOffset.y,
+        baseZ + this.tmpFwd.z * dist + this.panOffset.z,
       );
-      this.desiredLook.set(baseX + this.panOffset.x, y + 0.34 + this.panOffset.y, baseZ + this.panOffset.z);
+      this.desiredLook.set(baseX + this.panOffset.x, baseY + this.panOffset.y, baseZ + this.panOffset.z);
       const wheelLerp = 1 - Math.exp(-14 * dt);
       this.smoothPos.lerp(this.desiredPos, wheelLerp);
       this.smoothLook.lerp(this.desiredLook, wheelLerp);
@@ -393,9 +433,16 @@ export class CameraRig {
     const horiz = Math.cos(elev) * dynamicDist;
     const vert = Math.sin(elev) * dynamicDist;
 
-    const targetX = x + (isOrbit ? 0 : fwdX * 1.2) + this.panOffset.x;
-    const targetY = y + 0.92 + this.panOffset.y;
-    const targetZ = z + (isOrbit ? 0 : fwdZ * 1.2) + this.panOffset.z;
+    let targetX = x + (isOrbit ? 0 : fwdX * 1.2) + this.panOffset.x;
+    let targetY = y + 0.92 + this.panOffset.y;
+    let targetZ = z + (isOrbit ? 0 : fwdZ * 1.2) + this.panOffset.z;
+    if (bodyQuat) {
+      setBodyQuat(1.0);
+      this.tmpVec.set(0, 0.92 + rideHeightOffsetM, isOrbit ? 0 : 1.2).applyQuaternion(this.tmpQuat);
+      targetX = x + this.tmpVec.x + this.panOffset.x;
+      targetY = y + this.tmpVec.y + this.panOffset.y;
+      targetZ = z + this.tmpVec.z + this.panOffset.z;
+    }
 
     this.desiredPos.set(
       targetX + Math.sin(orbitYaw) * horiz,
