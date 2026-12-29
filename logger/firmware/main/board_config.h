@@ -76,3 +76,11 @@
 
 /* --- Retry Interval for Missing / Disconnected Components --- */
 #define SUBSYS_RETRY_MS         3000
+
+/* --- Wi-Fi SoftAP & Phone Web UI (192.168.4.1) --- */
+#define WIFI_AP_ENABLED         1
+#define WIFI_AP_SSID            "GLI-Logger"
+#define WIFI_AP_PASS            "mk5gli20t"
+#define WIFI_AP_CHANNEL         6
+#define WIFI_AP_MAX_CONN        2
+#define TP20_MAX_GROUPS         6

@@ -1,6 +1,7 @@
 #include "adxl345.h"
 #include "app_state.h"
 #include "board_config.h"
+#include "dtc_lookup.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
@@ -13,9 +14,11 @@
 #include "freertos/task.h"
 #include "mcp2515.h"
 #include "tp20_kwp.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "sd_logger.h"
 #include "ssd1351.h"
+#include "web_ui.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +28,10 @@ static const char *TAG = "gli_logger";
 /* Shared state + SPI3 bus mutex + ring buffer */
 static SemaphoreHandle_t s_state_mux = NULL;
 static SemaphoreHandle_t s_spi3_mux = NULL;
+static SemaphoreHandle_t s_tp20_txn_mux = NULL;
+static volatile bool s_sd_wants_bus = false;
 static volatile bool s_sd_paused = false;
+static volatile dtc_req_t s_dtc_pending = DTC_REQ_NONE;
 static telemetry_snapshot_t s_state;
 
 static portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -41,8 +47,172 @@ void app_state_unlock(void) { xSemaphoreGive(s_state_mux); }
 /* Serializes ALL SPI3_HOST access (MCP2515 + sdspi + FATFS) across Core 0 & Core 1 */
 void app_spi3_lock(void) { if (s_spi3_mux) xSemaphoreTake(s_spi3_mux, portMAX_DELAY); }
 void app_spi3_unlock(void) { if (s_spi3_mux) xSemaphoreGive(s_spi3_mux); }
+/* Coordinates SD writes strictly BETWEEN TP 2.0 request-response pairs so MED9.1 is 100% quiet during SD I/O.
+ * Lock ordering: s_tp20_txn_mux -> s_spi3_mux (never hold s_state_mux while acquiring either). */
+void app_tp20_txn_lock(void) { if (s_tp20_txn_mux) xSemaphoreTake(s_tp20_txn_mux, portMAX_DELAY); }
+void app_tp20_txn_unlock(void) { if (s_tp20_txn_mux) xSemaphoreGive(s_tp20_txn_mux); }
+void app_sd_set_wants_bus(bool wants) { s_sd_wants_bus = wants; }
+bool app_sd_wants_bus(void) { return s_sd_wants_bus; }
 void app_sd_set_paused(bool paused) { s_sd_paused = paused; }
 bool app_sd_is_paused(void) { return s_sd_paused; }
+
+uint8_t app_groups_get_masked(uint8_t *out_groups, uint8_t *out_masks, uint8_t max_out) {
+    app_state_lock();
+    uint8_t c = s_state.log_group_count;
+    if (c > max_out) c = max_out;
+    for (uint8_t i = 0; i < c; i++) {
+        if (out_groups) out_groups[i] = s_state.log_groups[i];
+        if (out_masks)  out_masks[i]  = s_state.log_bmasks[i] ? s_state.log_bmasks[i] : 0x0F;
+    }
+    app_state_unlock();
+    return c;
+}
+
+uint8_t app_groups_get(uint8_t *out_groups, uint8_t max_out) {
+    return app_groups_get_masked(out_groups, NULL, max_out);
+}
+
+bool app_groups_set_masked(const uint8_t *groups, const uint8_t *masks, uint8_t count, bool persist_nvs) {
+    if (!groups || count == 0 || count > APP_MAX_GROUPS) return false;
+    uint8_t norm_masks[APP_MAX_GROUPS];
+    app_state_lock();
+    s_state.log_group_count = count;
+    memset(s_state.group_snaps, 0, sizeof(s_state.group_snaps));
+    for (uint8_t i = 0; i < count; i++) {
+        uint8_t m = masks ? (uint8_t)(masks[i] & 0x0F) : 0x0F;
+        if (m == 0) m = 0x0F;
+        norm_masks[i] = m;
+        s_state.log_groups[i] = groups[i];
+        s_state.log_bmasks[i] = m;
+        s_state.group_snaps[i].group = groups[i];
+    }
+    app_state_unlock();
+
+    if (persist_nvs) {
+        nvs_handle_t h;
+        if (nvs_open("gli_cfg", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_blob(h, "groups", groups, count);
+            nvs_set_blob(h, "bmasks", norm_masks, count);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+    ESP_LOGI(TAG, "Logged groups updated (%u): [%u:%X%s%u:%X%s%u:%X]",
+             count,
+             groups[0], norm_masks[0],
+             count > 1 ? "," : "", count > 1 ? groups[1] : 0, count > 1 ? norm_masks[1] : 0,
+             count > 2 ? "," : "", count > 2 ? groups[2] : 0, count > 2 ? norm_masks[2] : 0);
+    return true;
+}
+
+bool app_groups_set(const uint8_t *groups, uint8_t count, bool persist_nvs) {
+    return app_groups_set_masked(groups, NULL, count, persist_nvs);
+}
+
+void app_carousel_set(bool enabled, bool persist_nvs) {
+    app_state_lock();
+    s_state.carousel_enabled = enabled;
+    app_state_unlock();
+    if (persist_nvs) {
+        nvs_handle_t h;
+        if (nvs_open("gli_cfg", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_u8(h, "carousel", enabled ? 1 : 0);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+    ESP_LOGI(TAG, "Slow background carousel: %s", enabled ? "ON (~3 Hz)" : "OFF (locked core)");
+}
+
+bool app_carousel_get(void) {
+    app_state_lock();
+    bool en = s_state.carousel_enabled;
+    app_state_unlock();
+    return en;
+}
+
+void app_dtc_request(dtc_req_t req) {
+    s_dtc_pending = req;
+    app_state_lock();
+    s_state.dtc_busy = (req != DTC_REQ_NONE);
+    app_state_unlock();
+}
+
+dtc_req_t app_dtc_take_pending(void) {
+    dtc_req_t r = s_dtc_pending;
+    s_dtc_pending = DTC_REQ_NONE;
+    return r;
+}
+
+void app_dtc_persist_nvs(const app_dtc_t *list, uint8_t count, uint32_t uptime_s) {
+    if (count > APP_MAX_DTCS) count = APP_MAX_DTCS;
+    nvs_handle_t h;
+    if (nvs_open("gli_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "dtc_cnt", count);
+        nvs_set_u32(h, "dtc_ts", uptime_s);
+        if (count > 0 && list) {
+            nvs_set_blob(h, "dtcs", list, count * sizeof(app_dtc_t));
+        } else {
+            nvs_erase_key(h, "dtcs");
+        }
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+bool app_dtc_save_to_sd(void) {
+    telemetry_snapshot_t snap;
+    app_state_get(&snap);
+    if (snap.sd.state != SUBSYS_OK) {
+        return false;
+    }
+
+    uint32_t scan_id = snap.dtc_read_seq;
+    bool ok = false;
+    app_sd_set_wants_bus(true);
+    app_tp20_txn_lock();
+    app_spi3_lock();
+    /* Write CSV header only when file does not exist yet */
+    FILE *chk = fopen(SD_MOUNT_POINT "/logs/DTCS.CSV", "r");
+    bool exists = (chk != NULL);
+    if (chk) fclose(chk);
+
+    FILE *f = fopen(SD_MOUNT_POINT "/logs/DTCS.CSV", "a");
+    if (f) {
+        if (!exists) {
+            fprintf(f, "scan_id,log_file,uptime_s,code,status_hex,flags,description\n");
+        }
+        if (snap.dtc_count == 0) {
+            fprintf(f, "%lu,%s,%lu,NONE,0x00,OK,No fault codes stored\n",
+                    (unsigned long)scan_id, snap.log_filename, (unsigned long)snap.dtc_read_uptime_s);
+        } else {
+            for (uint8_t i = 0; i < snap.dtc_count && i < APP_MAX_DTCS; i++) {
+                char code_str[8], flags[32];
+                kwp_format_dtc(snap.dtcs[i].code, code_str);
+                dtc_status_flags(snap.dtcs[i].status, flags, sizeof(flags));
+                fprintf(f, "%lu,%s,%lu,%s,0x%02X,\"%s\",\"%s\"\n",
+                        (unsigned long)scan_id, snap.log_filename, (unsigned long)snap.dtc_read_uptime_s,
+                        code_str, snap.dtcs[i].status, flags, dtc_describe(snap.dtcs[i].code));
+            }
+        }
+        fflush(f);
+        fclose(f);
+        ok = true;
+    }
+    app_spi3_unlock();
+    app_tp20_txn_unlock();
+    app_sd_set_wants_bus(false);
+
+    if (ok) {
+        app_state_lock();
+        s_state.dtc_sd_saves++;
+        app_state_unlock();
+        ESP_LOGI(TAG, "Saved %u DTC(s) snapshot #%lu to /sdcard/logs/DTCS.CSV",
+                 snap.dtc_count, (unsigned long)scan_id);
+    }
+    return ok;
+}
+
 telemetry_snapshot_t *app_state_mut(void) { return &s_state; }
 
 void app_state_get(telemetry_snapshot_t *out) {
@@ -286,8 +456,10 @@ static void can_task(void *arg) {
     const bool use_tp20 = (CAN_USE_TP20 != 0) && !passive_mode;
     tp20_session_t tp20 = { 0 };
     uint32_t tp20_fail_streak = 0;
-    static const uint8_t TP20_GROUPS[3] = { 0x02, 0x73, 0x76 }; /* 002, 115, 118 */
     uint32_t tp20_grp_idx = 0;
+    static const uint8_t CAROUSEL_GROUPS[] = { 118, 4, 3, 20, 32, 106, 113 };
+    uint32_t carousel_idx = 0;
+    uint64_t last_carousel_us = esp_timer_get_time();
     bool scan_pending = (CAN_TP20_SCAN_ALL != 0);
     /* Zero-recompile trigger: holding GPIO1 LOW during startup requests a 001..255 ECU group scan
      * (GPIO1 is configured once in app_main() before tasks start). */
@@ -329,7 +501,11 @@ static void can_task(void *arg) {
         /* ---- Native VW TP 2.0 + Turbo Mode active polling (002, 115, 118) ---- */
         if (use_tp20) {
             if (!tp20.connected) {
-                if (tp20_open_engine(&can, &tp20, CAN_TP20_TURBO != 0)) {
+                app_tp20_txn_lock();
+                bool opened = tp20_open_engine(&can, &tp20, CAN_TP20_TURBO != 0);
+                if (opened) mcp2515_clear_eflg(&can);
+                app_tp20_txn_unlock();
+                if (opened) {
                     tp20_fail_streak = 0;
                     app_state_lock();
                     s_state.tp20_turbo = tp20.turbo_active;
@@ -422,9 +598,98 @@ static void can_task(void *arg) {
                 app_state_unlock();
             }
 
-            uint8_t grp = TP20_GROUPS[tp20_grp_idx++ % 3];
+            /* Process on-demand KWP2000 Fault Code Read/Clear requested from phone web UI */
+            dtc_req_t dreq = app_dtc_take_pending();
+            if (dreq == DTC_REQ_READ) {
+                app_dtc_t list[APP_MAX_DTCS];
+                uint8_t dcnt = 0;
+                app_tp20_txn_lock();
+                bool ok = tp20_read_dtcs(&can, &tp20, list, APP_MAX_DTCS, &dcnt);
+                app_tp20_txn_unlock();
+                uint32_t up_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+                if (ok) {
+                    app_dtc_persist_nvs(list, dcnt, up_s);
+                    app_state_lock();
+                    s_state.dtc_busy = false;
+                    s_state.dtc_has_read = true;
+                    s_state.dtc_from_nvs = false;
+                    s_state.dtc_read_seq++;
+                    s_state.dtc_read_uptime_s = up_s;
+                    s_state.dtc_count = dcnt;
+                    memcpy(s_state.dtcs, list, dcnt * sizeof(app_dtc_t));
+                    snprintf(s_state.dtc_msg, sizeof(s_state.dtc_msg),
+                             dcnt == 0 ? "0 fault codes stored (saved)." : "%u fault code(s) found (saved).", dcnt);
+                    app_state_unlock();
+                    app_dtc_save_to_sd();
+                } else {
+                    app_state_lock();
+                    s_state.dtc_busy = false;
+                    snprintf(s_state.dtc_msg, sizeof(s_state.dtc_msg), "DTC read failed (retry).");
+                    app_state_unlock();
+                }
+            } else if (dreq == DTC_REQ_CLEAR) {
+                app_tp20_txn_lock();
+                bool ok = tp20_clear_dtcs(&can, &tp20);
+                app_tp20_txn_unlock();
+                uint32_t up_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+                app_state_lock();
+                s_state.dtc_busy = false;
+                if (ok) {
+                    s_state.dtc_count = 0;
+                    s_state.dtc_from_nvs = false;
+                    s_state.dtc_read_uptime_s = up_s;
+                    snprintf(s_state.dtc_msg, sizeof(s_state.dtc_msg), "Cleared (SD history kept).");
+                } else {
+                    snprintf(s_state.dtc_msg, sizeof(s_state.dtc_msg), "DTC clear failed.");
+                }
+                app_state_unlock();
+                if (ok) {
+                    app_dtc_persist_nvs(NULL, 0, up_s);
+                }
+            }
+
+            uint8_t active_groups[APP_MAX_GROUPS];
+            uint8_t active_masks[APP_MAX_GROUPS];
+            uint8_t gcount = app_groups_get_masked(active_groups, active_masks, APP_MAX_GROUPS);
+            if (gcount == 0) { active_groups[0] = 0x02; active_masks[0] = 0x0F; gcount = 1; }
+
+            /* Slow background carousel (~3 Hz, 1 poll every 333 ms) cycles context/slow channels
+             * while leaving ~30 Hz for the fast core groups (default: 002, 054, 115 -> ~10 Hz each). */
+            bool is_carousel = false;
+            uint8_t gslot = 0;
+            uint8_t grp = 0;
+            uint8_t bmask = 0x0F;
+            uint64_t poll_now = esp_timer_get_time();
+            if (app_carousel_get() && (poll_now - last_carousel_us) >= 333000ULL) {
+                last_carousel_us = poll_now;
+                const size_t ncar = sizeof(CAROUSEL_GROUPS) / sizeof(CAROUSEL_GROUPS[0]);
+                for (size_t try_i = 0; try_i < ncar; try_i++) {
+                    uint8_t cand = CAROUSEL_GROUPS[carousel_idx++ % ncar];
+                    bool in_core = false;
+                    for (uint8_t k = 0; k < gcount; k++) {
+                        if (active_groups[k] == cand) { in_core = true; break; }
+                    }
+                    if (!in_core) {
+                        grp = cand;
+                        is_carousel = true;
+                        break;
+                    }
+                }
+            }
+            if (!is_carousel) {
+                gslot = (uint8_t)(tp20_grp_idx++ % gcount);
+                grp = active_groups[gslot];
+                bmask = active_masks[gslot];
+            }
             kwp_group_reply_t rep;
-            if (tp20_read_group(&can, &tp20, grp, &rep) && rep.cell_count >= 4) {
+            /* Hold TP 2.0 txn lock across the entire request->4-frame reply so SD never interrupts mid-reply */
+            app_tp20_txn_lock();
+            bool got_grp = tp20_read_group(&can, &tp20, grp, &rep);
+            app_tp20_txn_unlock();
+            if (app_sd_wants_bus()) {
+                vTaskDelay(pdMS_TO_TICKS(2));
+            }
+            if (got_grp && rep.cell_count >= 1) {
                 tp20_fail_streak = 0;
                 rx_count++;
                 uint64_t ts = esp_timer_get_time();
@@ -434,20 +699,55 @@ static void can_task(void *arg) {
                 s_state.can_last_us = ts;
                 s_state.can.state = SUBSYS_OK;
                 s_state.tp20_turbo = tp20.turbo_active;
-                /* Cell 0 on 002/115/118 is always RPM */
-                rec.rpm = rep.cells[0].value;
-                rec.valid_mask |= CAN_BIT_RPM;
-                s_state.rpm = rec.rpm;
-                s_state.can_valid_mask |= CAN_BIT_RPM;
 
-                if (grp == 0x02) {
+                if (is_carousel) {
+                    s_state.carousel_last_grp = grp;
+                    s_state.carousel_last_snap.group = grp;
+                    s_state.carousel_last_snap.cell_count = rep.cell_count > 4 ? 4 : rep.cell_count;
+                    for (uint8_t c = 0; c < 4; c++) {
+                        s_state.carousel_last_snap.types[c] = (c < rep.cell_count) ? rep.cells[c].type : 0;
+                        s_state.carousel_last_snap.vals[c]  = (c < rep.cell_count) ? rep.cells[c].value : 0.0f;
+                    }
+                } else if (gslot < APP_MAX_GROUPS) {
+                    /* Store raw decoded values for every active core group */
+                    s_state.group_snaps[gslot].group = grp;
+                    s_state.group_snaps[gslot].cell_count = rep.cell_count > 4 ? 4 : rep.cell_count;
+                    for (uint8_t c = 0; c < 4; c++) {
+                        s_state.group_snaps[gslot].types[c] = (c < rep.cell_count) ? rep.cells[c].type : 0;
+                        s_state.group_snaps[gslot].vals[c]  = (c < rep.cell_count) ? rep.cells[c].value : 0.0f;
+                    }
+                }
+
+                if (grp == 2 && rep.cell_count >= 4) {
+                    rec.rpm = rep.cells[0].value;
+                    rec.valid_mask |= CAN_BIT_RPM;
+                    s_state.rpm = rec.rpm;
+                    s_state.can_valid_mask |= CAN_BIT_RPM;
                     s_state.load_pct = rep.cells[1].value;
                     s_state.inj_ms = rep.cells[2].value;
                     rec.maf_gs = rep.cells[3].value;
                     rec.valid_mask |= CAN_BIT_MAF;
                     s_state.maf_gs = rec.maf_gs;
                     s_state.can_valid_mask |= CAN_BIT_MAF;
-                } else if (grp == 0x73) {
+                } else if (grp == 54 && rep.cell_count >= 4) {
+                    rec.rpm = rep.cells[0].value;
+                    rec.valid_mask |= CAN_BIT_RPM;
+                    s_state.rpm = rec.rpm;
+                    s_state.can_valid_mask |= CAN_BIT_RPM;
+                    s_state.load_pct = rep.cells[1].value;
+                    rec.pedal_pct = rep.cells[2].value;
+                    rec.valid_mask |= CAN_BIT_PEDAL;
+                    s_state.pedal_pct = rec.pedal_pct;
+                    s_state.can_valid_mask |= CAN_BIT_PEDAL;
+                    rec.thr_pct = rep.cells[3].value;
+                    rec.valid_mask |= CAN_BIT_THR;
+                    s_state.thr_pct = rec.thr_pct;
+                    s_state.can_valid_mask |= CAN_BIT_THR;
+                } else if (grp == 115 && rep.cell_count >= 4) {
+                    rec.rpm = rep.cells[0].value;
+                    rec.valid_mask |= CAN_BIT_RPM;
+                    s_state.rpm = rec.rpm;
+                    s_state.can_valid_mask |= CAN_BIT_RPM;
                     s_state.load_pct = rep.cells[1].value;
                     s_state.spec_boost_mbar = rep.cells[2].value;
                     float act_mbar = rep.cells[3].value;
@@ -456,7 +756,11 @@ static void can_task(void *arg) {
                     s_state.map_kpa = rec.map_kpa;
                     s_state.boost_psi = (rec.map_kpa - AMBIENT_PRESSURE_KPA) * 0.1450377f;
                     s_state.can_valid_mask |= CAN_BIT_MAP;
-                } else if (grp == 0x76) {
+                } else if (grp == 118 && rep.cell_count >= 4) {
+                    rec.rpm = rep.cells[0].value;
+                    rec.valid_mask |= CAN_BIT_RPM;
+                    s_state.rpm = rec.rpm;
+                    s_state.can_valid_mask |= CAN_BIT_RPM;
                     rec.iat_c = rep.cells[1].value;
                     rec.valid_mask |= CAN_BIT_IAT;
                     s_state.iat_c = rec.iat_c;
@@ -468,17 +772,42 @@ static void can_task(void *arg) {
                     s_state.map_kpa = rec.map_kpa;
                     s_state.boost_psi = (rec.map_kpa - AMBIENT_PRESSURE_KPA) * 0.1450377f;
                     s_state.can_valid_mask |= CAN_BIT_MAP;
+                } else {
+                    /* Custom / carousel group: decode known named fields AND log raw REC_KWP */
+                    if (grp == 4 && rep.cell_count >= 3) {
+                        rec.ecu_v = rep.cells[1].value;
+                        s_state.ecu_v = rec.ecu_v;
+                        s_state.can_valid_mask |= CAN_BIT_ECUV;
+                        rec.coolant_c = rep.cells[2].value;
+                        s_state.coolant_c = rec.coolant_c;
+                        s_state.can_valid_mask |= CAN_BIT_COOLANT;
+                    } else if (grp == 3 && rep.cell_count >= 4) {
+                        rec.timing_deg = rep.cells[3].value;
+                        s_state.timing_deg = rec.timing_deg;
+                        s_state.can_valid_mask |= CAN_BIT_TIMING;
+                    }
+                    rec.type = REC_KWP;
+                    rec.can_id = grp;
+                    uint8_t cc = rep.cell_count > 4 ? 4 : rep.cell_count;
+                    rec.can_dlc = (uint8_t)((bmask << 4) | cc);
+                    for (uint8_t c = 0; c < 4; c++) {
+                        rec.kwp_vals[c] = (c < rep.cell_count) ? rep.cells[c].value : 0.0f;
+                    }
+                    if (rep.cells[0].type == 0x01) {
+                        s_state.rpm = rep.cells[0].value;
+                        s_state.can_valid_mask |= CAN_BIT_RPM;
+                    }
                 }
                 app_state_unlock();
                 log_ring_push(&rec);
-            } else if (++tp20_fail_streak >= 5) {
+            } else if (++tp20_fail_streak >= 2) {
                 ESP_LOGW(TAG, "TP20 session lost, reconnecting...");
                 tp20.connected = false;
                 app_state_lock();
                 s_state.can.state = SUBSYS_NO_DATA;
                 snprintf(s_state.can.detail, 24, "TP20 RECONN");
                 app_state_unlock();
-                vTaskDelay(pdMS_TO_TICKS(100));
+                vTaskDelay(pdMS_TO_TICKS(50));
             }
 
             now = esp_timer_get_time();
@@ -670,7 +999,7 @@ static void button_task(void *arg) {
             app_trigger_sync_mark();
         } else if (!down && prev_down && !long_fired && (now - down_us) >= 30000ULL) {
             app_state_lock();
-            s_state.page = (uint8_t)((s_state.page + 1) % 3);
+            s_state.page = (uint8_t)((s_state.page + 1) % 4);
             app_state_unlock();
         }
         prev_down = down;
@@ -681,6 +1010,7 @@ static void button_task(void *arg) {
 void app_main(void) {
     s_state_mux = xSemaphoreCreateMutex();
     s_spi3_mux = xSemaphoreCreateMutex();
+    s_tp20_txn_mux = xSemaphoreCreateMutex();
     memset(&s_state, 0, sizeof(s_state));
     s_state.boot_us = esp_timer_get_time();
     s_state.gps.state = SUBSYS_STAGE1_NONE;
@@ -694,6 +1024,58 @@ void app_main(void) {
     if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();
         nvs_flash_init();
+    }
+
+    /* Load persisted TP 2.0 core groups + 4-bit block masks + carousel toggle from NVS
+     * Default boot profile: FAST Core [002, 054, 115] + SLOW Carousel ON (~3 Hz) */
+    uint8_t def_groups[3] = { 2, 54, 115 };
+    uint8_t nvs_groups[APP_MAX_GROUPS] = { 0 };
+    uint8_t nvs_masks[APP_MAX_GROUPS] = { 0x0F, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F };
+    size_t nvs_len = sizeof(nvs_groups);
+    size_t mask_len = sizeof(nvs_masks);
+    uint8_t car_val = 1; /* ON by default */
+    nvs_handle_t cfg_h;
+    bool loaded_groups = false;
+    if (nvs_open("gli_cfg", NVS_READONLY, &cfg_h) == ESP_OK) {
+        if (nvs_get_blob(cfg_h, "groups", nvs_groups, &nvs_len) == ESP_OK &&
+            nvs_len >= 1 && nvs_len <= APP_MAX_GROUPS) {
+            loaded_groups = true;
+            if (nvs_get_blob(cfg_h, "bmasks", nvs_masks, &mask_len) != ESP_OK || mask_len != nvs_len) {
+                for (size_t i = 0; i < nvs_len; i++) nvs_masks[i] = 0x0F;
+            }
+        }
+        nvs_get_u8(cfg_h, "carousel", &car_val);
+        nvs_close(cfg_h);
+    }
+    if (loaded_groups) {
+        app_groups_set_masked(nvs_groups, nvs_masks, (uint8_t)nvs_len, false);
+    } else {
+        app_groups_set_masked(def_groups, NULL, 3, false);
+    }
+    app_carousel_set(car_val != 0, false);
+
+    /* Restore last saved DTC scan from NVS so quick checks survive power cycles */
+    if (nvs_open("gli_cfg", NVS_READONLY, &cfg_h) == ESP_OK) {
+        uint8_t dcnt = 0;
+        uint32_t dts = 0;
+        if (nvs_get_u8(cfg_h, "dtc_cnt", &dcnt) == ESP_OK && dcnt <= APP_MAX_DTCS) {
+            nvs_get_u32(cfg_h, "dtc_ts", &dts);
+            size_t dbytes = dcnt * sizeof(app_dtc_t);
+            bool ok = (dcnt == 0);
+            if (dcnt > 0 && nvs_get_blob(cfg_h, "dtcs", s_state.dtcs, &dbytes) == ESP_OK) {
+                ok = true;
+            }
+            if (ok) {
+                s_state.dtc_has_read = true;
+                s_state.dtc_from_nvs = true;
+                s_state.dtc_count = dcnt;
+                s_state.dtc_read_uptime_s = dts;
+                snprintf(s_state.dtc_msg, sizeof(s_state.dtc_msg),
+                         "Last saved scan: %u code(s).", dcnt);
+                ESP_LOGI(TAG, "Restored %u saved DTC(s) from NVS", dcnt);
+            }
+        }
+        nvs_close(cfg_h);
     }
 
     /* Allocate ring buffer in Octal PSRAM (fallback cleanly to SRAM) */
@@ -777,6 +1159,9 @@ void app_main(void) {
     }
 
     ESP_LOGI(TAG, "Mk5 GLI Logger %s booted (" LOGGER_PWR_LABEL ", MCP2515 8MHz, SSD1351)", LOGGER_FW_VERSION);
+
+    /* Start Wi-Fi SoftAP (GLI-Logger / 192.168.4.1) & embedded mobile web UI */
+    web_ui_start();
 
     spi_host_device_t sd_host = SD_USE_SHARED_SPI2 ? DISP_SPI_HOST : BUS_SPI_HOST;
 

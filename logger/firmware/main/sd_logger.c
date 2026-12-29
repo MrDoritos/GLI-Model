@@ -112,6 +112,19 @@ static size_t format_record(const log_record_t *r, char *buf, size_t cap) {
             r->can_data[0], r->can_data[1], r->can_data[2], r->can_data[3],
             r->can_data[4], r->can_data[5], r->can_data[6], r->can_data[7]);
     }
+    if (r->type == REC_KWP) {
+        uint8_t mask = (uint8_t)((r->can_dlc >> 4) & 0x0F);
+        if (mask == 0) mask = 0x0F;
+        char c0[16] = "", c1[16] = "", c2[16] = "", c3[16] = "";
+        if (mask & 0x01) snprintf(c0, sizeof(c0), "%.3f", r->kwp_vals[0]);
+        if (mask & 0x02) snprintf(c1, sizeof(c1), "%.3f", r->kwp_vals[1]);
+        if (mask & 0x04) snprintf(c2, sizeof(c2), "%.3f", r->kwp_vals[2]);
+        if (mask & 0x08) snprintf(c3, sizeof(c3), "%.3f", r->kwp_vals[3]);
+        return (size_t)snprintf(buf, cap,
+            "%llu,%lu,KWP,%03lu,%s,%s,%s,%s,,,,,,,,,,0,,,\n",
+            (unsigned long long)r->t_us, (unsigned long)r->seq,
+            (unsigned long)r->can_id, c0, c1, c2, c3);
+    }
     /* REC_CAN */
     char s_rpm[16] = "", s_spd[16] = "", s_map[16] = "", s_maf[16] = "";
     char s_thr[16] = "", s_ped[16] = "", s_iat[16] = "", s_tim[16] = "";
@@ -215,11 +228,15 @@ void sd_logger_task(void *arg) {
         }
 
         if (need_flush && fp) {
+            app_sd_set_wants_bus(true);
+            app_tp20_txn_lock();
             app_spi3_lock();
             size_t written = fwrite(s_batch, 1, batch_len, fp);
             if (written != batch_len) {
                 fclose(fp);
                 app_spi3_unlock();
+                app_tp20_txn_unlock();
+                app_sd_set_wants_bus(false);
                 ESP_LOGE(TAG, "SD write error (%u/%u), unmounting for retry", (unsigned)written, (unsigned)batch_len);
                 fp = NULL;
                 sd_logger_unmount(&sd);
@@ -244,6 +261,8 @@ void sd_logger_task(void *arg) {
             if (do_fsync) {
                 update_free_space(&sd);
             }
+            app_tp20_txn_unlock();
+            app_sd_set_wants_bus(false);
 
             app_state_lock();
             telemetry_snapshot_t *st = app_state_mut();

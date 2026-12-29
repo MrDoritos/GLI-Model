@@ -5,7 +5,10 @@ idf_component_register(
         "adxl345.c"
         "mcp2515.c"
         "tp20_kwp.c"
+        "kwp_catalog.c"
+        "dtc_lookup.c"
         "sd_logger.c"
+        "web_ui.c"
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_i2c
@@ -14,6 +17,11 @@ idf_component_register(
         esp_driver_sdspi
         esp_timer
         esp_psram
+        esp_wifi
+        esp_http_server
+        esp_netif
+        esp_event
+        lwip
         fatfs
         sdmmc
         nvs_flash

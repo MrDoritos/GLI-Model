@@ -3,6 +3,27 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define APP_MAX_GROUPS 6
+#define APP_MAX_DTCS   32
+
+typedef struct {
+    uint16_t code;          /* Raw 16-bit SAE/VAG DTC (top 2 bits = P/C/B/U, 14 bits = digits) */
+    uint8_t  status;        /* KWP2000 status byte */
+} app_dtc_t;
+
+typedef struct {
+    uint8_t  group;
+    uint8_t  cell_count;
+    uint8_t  types[4];
+    float    vals[4];
+} app_group_snap_t;
+
+typedef enum {
+    DTC_REQ_NONE = 0,
+    DTC_REQ_READ,
+    DTC_REQ_CLEAR,
+} dtc_req_t;
+
 typedef enum {
     SUBSYS_STAGE1_NONE = 0, /* intentionally not installed yet (e.g., GPS) */
     SUBSYS_INIT,
@@ -22,6 +43,7 @@ typedef enum {
     REC_CAN  = 2,
     REC_MARK = 3,
     REC_TP20 = 4,
+    REC_KWP  = 5,
 } log_rec_type_t;
 
 /* Compact fixed-size record stored in PSRAM lock-free-style spinlock ring buffer */
@@ -42,9 +64,10 @@ typedef struct {
     float timing_deg;
     float coolant_c;
     float ecu_v;
-    uint32_t can_id;        /* populated for REC_TP20 */
-    uint8_t  can_dlc;
-    uint8_t  can_data[8];
+    uint32_t can_id;        /* populated for REC_TP20 / group # for REC_KWP */
+    uint8_t  can_dlc;       /* DLC for REC_TP20 / cell count for REC_KWP */
+    uint8_t  can_data[8];   /* raw bytes for REC_TP20 / cell types[0..3] for REC_KWP */
+    float    kwp_vals[4];   /* decoded values for REC_KWP */
 } log_record_t;
 
 #define CAN_BIT_RPM      (1u << 0)
@@ -96,6 +119,26 @@ typedef struct {
     uint8_t  can_tec;
     uint8_t  can_rec;
 
+    /* Dynamic TP 2.0 logged groups, 4-bit block masks & slow background carousel */
+    uint8_t  log_group_count;
+    uint8_t  log_groups[APP_MAX_GROUPS];
+    uint8_t  log_bmasks[APP_MAX_GROUPS];
+    bool     carousel_enabled;
+    uint8_t  carousel_last_grp;
+    app_group_snap_t carousel_last_snap;
+    app_group_snap_t group_snaps[APP_MAX_GROUPS];
+
+    /* KWP2000 Fault Codes (DTCs) — persisted to NVS & appended to /sdcard/logs/DTCS.CSV */
+    bool     dtc_busy;
+    bool     dtc_has_read;
+    bool     dtc_from_nvs;
+    char     dtc_msg[48];
+    uint32_t dtc_read_seq;
+    uint32_t dtc_read_uptime_s;
+    uint32_t dtc_sd_saves;
+    uint8_t  dtc_count;
+    app_dtc_t dtcs[APP_MAX_DTCS];
+
     /* SD & logging stats */
     char     log_filename[24];
     uint32_t sd_bytes_written;
@@ -104,6 +147,10 @@ typedef struct {
     uint32_t ring_used;
     uint32_t ring_cap;
     bool     psram_active;
+
+    /* Wi-Fi AP info */
+    bool     ap_active;
+    uint8_t  ap_clients;
 
     /* UI & sync marker */
     uint8_t  page;          /* 0=Drive, 1=G-Meter, 2=Diag */
@@ -116,6 +163,10 @@ void app_state_lock(void);
 void app_state_unlock(void);
 void app_spi3_lock(void);
 void app_spi3_unlock(void);
+void app_tp20_txn_lock(void);
+void app_tp20_txn_unlock(void);
+void app_sd_set_wants_bus(bool wants);
+bool app_sd_wants_bus(void);
 void app_sd_set_paused(bool paused);
 bool app_sd_is_paused(void);
 telemetry_snapshot_t *app_state_mut(void);
@@ -125,3 +176,15 @@ bool log_ring_push(const log_record_t *rec);
 bool log_ring_pop(log_record_t *out);
 void log_ring_stats(uint32_t *used, uint32_t *cap, uint32_t *drops);
 void app_trigger_sync_mark(void);
+
+uint8_t app_groups_get(uint8_t *out_groups, uint8_t max_out);
+uint8_t app_groups_get_masked(uint8_t *out_groups, uint8_t *out_masks, uint8_t max_out);
+bool    app_groups_set(const uint8_t *groups, uint8_t count, bool persist_nvs);
+bool    app_groups_set_masked(const uint8_t *groups, const uint8_t *masks, uint8_t count, bool persist_nvs);
+void    app_carousel_set(bool enabled, bool persist_nvs);
+bool    app_carousel_get(void);
+
+void      app_dtc_request(dtc_req_t req);
+dtc_req_t app_dtc_take_pending(void);
+bool      app_dtc_save_to_sd(void);
+void      app_dtc_persist_nvs(const app_dtc_t *list, uint8_t count, uint32_t uptime_s);

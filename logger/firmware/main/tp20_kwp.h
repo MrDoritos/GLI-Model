@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app_state.h"
 #include "mcp2515.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -35,6 +36,15 @@ bool tp20_read_group(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group
 
 /* Sends A3 keep-alive ping and waits for A1 reply. */
 bool tp20_keepalive(mcp2515_t *can, tp20_session_t *s);
+
+/* Reads stored/intermittent fault codes via KWP2000 0x18 (tries 0x02 FF 00 then 0x00 FF 00). */
+bool tp20_read_dtcs(mcp2515_t *can, tp20_session_t *s, app_dtc_t *out, uint8_t max_out, uint8_t *count_out);
+
+/* Clears fault codes via KWP2000 0x14 FF 00. */
+bool tp20_clear_dtcs(mcp2515_t *can, tp20_session_t *s);
+
+/* Formats a 16-bit KWP2000 DTC into standard SAE string (e.g., "P0113"). */
+void kwp_format_dtc(uint16_t code, char out[8]);
 
 /* Decodes a single 3-byte VW KWP2000 cell triplet using MED9.1 bench-verified formulas. */
 float kwp_decode_cell(uint8_t type, uint8_t a, uint8_t b);

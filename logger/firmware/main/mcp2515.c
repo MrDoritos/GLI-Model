@@ -274,6 +274,11 @@ void mcp2515_read_errors(mcp2515_t *can, uint8_t *eflg, uint8_t *tec, uint8_t *r
     if (canstat)  *canstat  = mcp_read_reg(can->spi, REG_CANSTAT);
 }
 
+void mcp2515_clear_eflg(mcp2515_t *can) {
+    if (!can || !can->ready) return;
+    mcp_write_reg(can->spi, REG_EFLG, 0x00);
+}
+
 void mcp2515_set_timing(mcp2515_t *can, uint8_t cnf1, uint8_t cnf2, uint8_t cnf3, bool listen_only) {
     if (!can || !can->ready) return;
     mcp_set_mode(can->spi, MODE_CONFIG);

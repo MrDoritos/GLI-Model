@@ -22,6 +22,7 @@ esp_err_t mcp2515_init(mcp2515_t *can, spi_host_device_t host, bool listen_only)
 esp_err_t mcp2515_send_frame(mcp2515_t *can, const can_frame_t *frame);
 bool      mcp2515_read_frame(mcp2515_t *can, can_frame_t *out);
 void      mcp2515_read_errors(mcp2515_t *can, uint8_t *eflg, uint8_t *tec, uint8_t *rec, uint8_t *txb0ctrl, uint8_t *canstat);
+void      mcp2515_clear_eflg(mcp2515_t *can);
 void      mcp2515_deinit(mcp2515_t *can);
 void      mcp2515_set_timing(mcp2515_t *can, uint8_t cnf1, uint8_t c2, uint8_t c3, bool listen_only);
 void      mcp2515_set_tp20_dyn_filters(mcp2515_t *can, uint32_t id1, uint32_t id2, bool listen_only);

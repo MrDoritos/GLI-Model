@@ -3,20 +3,33 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <stdio.h>
 #include <string.h>
 
 static const char *TAG = "tp20_kwp";
 
 float kwp_decode_cell(uint8_t type, uint8_t a, uint8_t b) {
     switch (type) {
-        case 0x01: return 0.2f * a * b;                  /* RPM (verified) */
-        case 0x05: return 0.1f * a * ((float)b - 100.0f);/* Temp °C (bench-verified: -48.0°C) */
-        case 0x12: return 0.04f * a * b;                 /* mbar abs (bench-verified: 420.0 mbar) */
-        case 0x14: return 0.01f * a * ((float)b - 128.0f);/* Signed % */
-        case 0x16: return 0.001f * a * b;                /* ms injection timing */
-        case 0x19: return 0.01f * a * b;                 /* g/s MAF (confirm non-zero in car) */
-        case 0x21: return (a != 0) ? (100.0f * b / a) : 0.0f; /* % Load/N75 (2-pt verified!) */
-        case 0x60: return 0.1f * a * b;                  /* mbar abs (bench-verified: 2680.0 mbar) */
+        case 0x01: return 0.2f * a * b;                        /* RPM (bench-verified) */
+        case 0x05: return 0.1f * a * ((float)b - 100.0f);      /* Temp °C (bench-verified) */
+        case 0x07: return 0.01f * a * b;                       /* Speed km/h */
+        case 0x10: return (float)b;                            /* Bitfield / flags (raw) */
+        case 0x12: return 0.04f * a * b;                       /* mbar abs (bench-verified: 905/420) */
+        case 0x14: return 0.01f * a * ((float)b - 128.0f);     /* Signed % trim (bench-verified) */
+        case 0x15: return 0.001f * a * b;                      /* Voltage V (bench: 12.22V / 1.87V) */
+        case 0x16: return 0.001f * a * b;                      /* ms injection timing */
+        case 0x17: return (float)a * (float)b / 256.0f;        /* % throttle / duty (bench: 99.6%) */
+        case 0x19: return 0.01f * a * b;                       /* g/s MAF */
+        case 0x1B: return 0.1f * a * ((float)b - 128.0f);      /* Ign timing deg BTDC */
+        case 0x1F: return (float)a * (float)b / 2560.0f;       /* Lambda (bench 031: 1.000) */
+        case 0x21: return (a != 0) ? (100.0f * b / a) : 0.0f;  /* % Load / N75 (bench-verified) */
+        case 0x22: return 0.01f * a * ((float)b - 128.0f);     /* Knock retard deg KW */
+        case 0x25: return (float)b;                            /* Enum / status byte */
+        case 0x34: return 0.02f * a * b;                       /* Torque Nm / factor */
+        case 0x36: return (float)b;                            /* Counter (e.g. misfires) */
+        case 0x42: return 0.001f * a * b;                      /* O2 sensor voltage V (bench: 0.76V) */
+        case 0x53: return 0.01f * a * b;                       /* Fuel pressure bar (bench 106: 3.76) */
+        case 0x60: return 0.1f * a * b;                        /* mbar abs (bench-verified: 2680) */
         default:   return (float)b;
     }
 }
@@ -97,7 +110,7 @@ static bool tp20_kwp_transact(
             uint64_t deadline = esp_timer_get_time() + (uint64_t)timeout_ms * 1000ULL;
             bool got_ack = false;
             bool started_resp = false;
-            uint8_t buf[96];
+            uint8_t buf[224];
             uint16_t blen = 0;
 
             while (esp_timer_get_time() < deadline) {
@@ -115,7 +128,18 @@ static bool tp20_kwp_transact(
                     continue;
                 }
                 if (op == 0xA) {
-                    /* Keep-alive/timing response — ignore during transact */
+                    if (rx.data[0] == 0xA3) {
+                        /* ECU sends A3 Connection Test every ~1.0 s — MUST reply A1 or ECU closes channel after ~7 s! */
+                        can_frame_t ka_rep = {
+                            .id = s->ecu_rx_id,
+                            .dlc = 6,
+                            .data = { 0xA1, 0x0F, 0x8A, 0xFF, 0x32, 0xFF },
+                        };
+                        send_frame_wait(can, &ka_rep);
+                    } else if (rx.data[0] == 0xA8) {
+                        ESP_LOGW(TAG, "TP20 ECU sent A8 disconnect");
+                        return false;
+                    }
                     continue;
                 }
                 if (op == 0x1 || op == 0x2 || op == 0x3) {
@@ -146,7 +170,12 @@ static bool tp20_kwp_transact(
                     }
                 }
             }
-            ESP_LOGW(TAG, "req 0x%02X timeout: ack=%d started=%d blen=%u", req[0], got_ack, started_resp, blen);
+            uint8_t ef = 0, tc = 0, rc = 0, tx0 = 0, cs = 0;
+            mcp2515_read_errors(can, &ef, &tc, &rc, &tx0, &cs);
+            ESP_LOGW(TAG, "req 0x%02X arg=0x%02X timeout: ack=%d started=%d blen=%u tx_seq=%u rx_seq=%u eflg=%02X tec=%u rec=%u age=%llums",
+                     req[0], req_len > 1 ? req[1] : 0, got_ack, started_resp, blen,
+                     s->tx_seq, s->rx_seq, ef, tc, rc,
+                     (unsigned long long)((esp_timer_get_time() - s->last_rx_us) / 1000ULL));
             return false;
         }
     }
@@ -268,4 +297,61 @@ bool tp20_read_group(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group
         out->cells[i].value = kwp_decode_cell(t, a, b);
     }
     return true;
+}
+
+void kwp_format_dtc(uint16_t code, char out[8]) {
+    static const char PFX[4] = { 'P', 'C', 'B', 'U' };
+    char p = PFX[(code >> 14) & 0x03];
+    uint16_t rest = (uint16_t)(code & 0x3FFF);
+    snprintf(out, 8, "%c%04X", p, rest);
+}
+
+bool tp20_read_dtcs(mcp2515_t *can, tp20_session_t *s, app_dtc_t *out, uint8_t max_out, uint8_t *count_out) {
+    if (!s->connected || !out || !count_out) return false;
+    *count_out = 0;
+
+    static const uint8_t REQS[2][4] = {
+        { 0x18, 0x02, 0xFF, 0x00 }, /* VAG MED9.1 standard: identified DTCs by status */
+        { 0x18, 0x00, 0xFF, 0x00 }, /* Fallback: all DTCs */
+    };
+    uint8_t resp[192];
+    uint16_t rlen = 0;
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!tp20_kwp_transact(can, s, REQS[attempt], 4, resp, sizeof(resp), &rlen, 600)) {
+            continue;
+        }
+        if (rlen >= 2 && resp[0] == 0x58) {
+            uint8_t n = resp[1];
+            uint8_t avail = (rlen > 2) ? (uint8_t)((rlen - 2) / 3) : 0;
+            if (n > avail) n = avail;
+            if (n > max_out) n = max_out;
+            for (uint8_t i = 0; i < n; i++) {
+                out[i].code   = (uint16_t)(((uint16_t)resp[2 + i * 3] << 8) | resp[2 + i * 3 + 1]);
+                out[i].status = resp[2 + i * 3 + 2];
+            }
+            *count_out = n;
+            ESP_LOGI(TAG, "DTC read (mode 0x%02X): %u codes", REQS[attempt][1], n);
+            return true;
+        }
+        if (rlen >= 3 && resp[0] == 0x7F && resp[1] == 0x18) {
+            ESP_LOGW(TAG, "DTC mode 0x%02X negative reply NRC=0x%02X", REQS[attempt][1], resp[2]);
+            continue;
+        }
+        ESP_LOGW(TAG, "DTC unexpected reply rlen=%u r0=0x%02X", rlen, rlen ? resp[0] : 0);
+    }
+    return false;
+}
+
+bool tp20_clear_dtcs(mcp2515_t *can, tp20_session_t *s) {
+    if (!s->connected) return false;
+    const uint8_t req[3] = { 0x14, 0xFF, 0x00 };
+    uint8_t resp[32];
+    uint16_t rlen = 0;
+    if (!tp20_kwp_transact(can, s, req, 3, resp, sizeof(resp), &rlen, 600)) {
+        return false;
+    }
+    bool ok = (rlen >= 1 && resp[0] == 0x54);
+    ESP_LOGI(TAG, "DTC clear: ok=%d rlen=%u r0=0x%02X", ok ? 1 : 0, rlen, rlen ? resp[0] : 0);
+    return ok;
 }

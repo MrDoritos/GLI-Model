@@ -241,6 +241,138 @@ static void draw_missing_banner(const telemetry_snapshot_t *snap) {
     }
 }
 
+/* Short 3-char block labels for common MED9.1 groups (zero heap, no extra CAN polling) */
+static void group_short_labels(uint8_t grp, const char *out[4]) {
+    switch (grp) {
+        case 1:   out[0]="RPM"; out[1]="CLT"; out[2]="LMB"; out[3]="BIT"; break;
+        case 2:   out[0]="RPM"; out[1]="LD%"; out[2]="INJ"; out[3]="MAF"; break;
+        case 3:   out[0]="RPM"; out[1]="MAF"; out[2]="THR"; out[3]="IGN"; break;
+        case 4:   out[0]="RPM"; out[1]="VLT"; out[2]="CLT"; out[3]="IAT"; break;
+        case 5:   out[0]="RPM"; out[1]="LD%"; out[2]="SPD"; out[3]="STS"; break;
+        case 10:  out[0]="RPM"; out[1]="LD%"; out[2]="THR"; out[3]="IGN"; break;
+        case 11:  out[0]="RPM"; out[1]="CLT"; out[2]="IAT"; out[3]="IGN"; break;
+        case 14:  out[0]="RPM"; out[1]="LD%"; out[2]="MSF"; out[3]="STS"; break;
+        case 15:  out[0]="CY1"; out[1]="CY2"; out[2]="CY3"; out[3]="STS"; break;
+        case 16:  out[0]="CY4"; out[1]="STS"; out[2]="STS"; out[3]="STS"; break;
+        case 20:  out[0]="KN1"; out[1]="KN2"; out[2]="KN3"; out[3]="KN4"; break;
+        case 22:  out[0]="RPM"; out[1]="LD%"; out[2]="KN1"; out[3]="KN2"; break;
+        case 23:  out[0]="RPM"; out[1]="LD%"; out[2]="KN3"; out[3]="KN4"; break;
+        case 31:  out[0]="LMA"; out[1]="LMS"; out[2]="STS"; out[3]="STS"; break;
+        case 32:  out[0]="IDL"; out[1]="PRT"; out[2]="STS"; out[3]="STS"; break;
+        case 33:  out[0]="STF"; out[1]="O2V"; out[2]="STS"; out[3]="STS"; break;
+        case 50:  out[0]="RPM"; out[1]="TGT"; out[2]="AC";  out[3]="CMP"; break;
+        case 54:  out[0]="RPM"; out[1]="LD%"; out[2]="PED"; out[3]="THR"; break;
+        case 60:  out[0]="TP1"; out[1]="TP2"; out[2]="LRN"; out[3]="TBA"; break;
+        case 62:  out[0]="TP1"; out[1]="TP2"; out[2]="PD1"; out[3]="PD2"; break;
+        case 93:  out[0]="RPM"; out[1]="LD%"; out[2]="PHS"; out[3]="STS"; break;
+        case 101: out[0]="RPM"; out[1]="LD%"; out[2]="INJ"; out[3]="MAF"; break;
+        case 103: out[0]="LPF"; out[1]="CT1"; out[2]="CT2"; out[3]="RES"; break;
+        case 106: out[0]="LPF"; out[1]="DTY"; out[2]="STS"; out[3]="STS"; break;
+        case 110: out[0]="RPM"; out[1]="CLT"; out[2]="INJ"; out[3]="THR"; break;
+        case 112: out[0]="STS"; out[1]="TMP"; out[2]="CAT"; out[3]="EGT"; break;
+        case 113: out[0]="RPM"; out[1]="LD%"; out[2]="THR"; out[3]="BAR"; break;
+        case 114: out[0]="LSP"; out[1]="LCR"; out[2]="LAC"; out[3]="N75"; break;
+        case 115: out[0]="RPM"; out[1]="LD%"; out[2]="SPC"; out[3]="ACT"; break;
+        case 116: out[0]="RPM"; out[1]="FCR"; out[2]="CCR"; out[3]="ICR"; break;
+        case 117: out[0]="RPM"; out[1]="PED"; out[2]="THR"; out[3]="SPC"; break;
+        case 118: out[0]="RPM"; out[1]="IAT"; out[2]="N75"; out[3]="ACT"; break;
+        case 119: out[0]="RPM"; out[1]="LIM"; out[2]="N75"; out[3]="ACT"; break;
+        case 130: out[0]="RAD"; out[1]="ENG"; out[2]="FAN"; out[3]="STS"; break;
+        case 134: out[0]="OIL"; out[1]="AMB"; out[2]="IAT"; out[3]="ENG"; break;
+        case 230: out[0]="HSP"; out[1]="HAC"; out[2]="HDF"; out[3]="STS"; break;
+        case 231: out[0]="LPF"; out[1]="DTY"; out[2]="ADP"; out[3]="STS"; break;
+        default:  out[0]="B1";  out[1]="B2";  out[2]="B3";  out[3]="B4";  break;
+    }
+}
+
+static void fmt_cell_compact(float v, char out[6]) {
+    float av = v < 0.0f ? -v : v;
+    if (av >= 1000.0f) snprintf(out, 6, "%4.0f", v);
+    else if (av >= 100.0f) snprintf(out, 6, "%3.0f", v);
+    else if (av >= 10.0f)  snprintf(out, 6, "%4.1f", v);
+    else                   snprintf(out, 6, "%4.2f", v);
+}
+
+/* Main Page (Page 0): passively displays cached values of the active logged groups & blocks.
+ * Zero extra CAN traffic — display updates are 100% decoupled from can_task polling. */
+static void draw_page_blocks(const telemetry_snapshot_t *snap, uint64_t now) {
+    char buf[32];
+    bool can_live = (snap->can.state == SUBSYS_OK) && (now - snap->can_last_us < 1500000ULL);
+    uint8_t gc = snap->log_group_count;
+    if (gc > APP_MAX_GROUPS) gc = APP_MAX_GROUPS;
+
+    /* Compact header row showing poll rate + carousel status */
+    if (snap->carousel_enabled) {
+        snprintf(buf, sizeof(buf), "%luHZ  CAR:%03u", (unsigned long)snap->can_hz, snap->carousel_last_grp);
+    } else {
+        snprintf(buf, sizeof(buf), "%luHZ  LOCKED", (unsigned long)snap->can_hz);
+    }
+    draw_text(2, 17, buf, can_live ? COL_CYAN : COL_AMBER, COL_BLACK, 1);
+
+    if (gc == 0) {
+        draw_text(10, 56, "NO GROUPS SELECTED", COL_AMBER, COL_BLACK, 1);
+        return;
+    }
+
+    /* Fit up to 4 groups at once (y=28..100); if 5-6 active, alternate pages every 2.5 s */
+    uint8_t start = 0;
+    if (gc > 4) {
+        uint32_t page_slot = (uint32_t)((now / 2500000ULL) & 1ULL);
+        start = page_slot ? 4 : 0;
+        snprintf(buf, sizeof(buf), "%lu/2", (unsigned long)(page_slot + 1));
+        draw_text(108, 17, buf, COL_DIM, COL_BLACK, 1);
+    }
+
+    int y = 28;
+    uint8_t shown = 0;
+    for (uint8_t i = start; i < gc && shown < 4; i++, shown++) {
+        uint8_t g = snap->log_groups[i];
+        uint8_t mask = snap->log_bmasks[i] ? snap->log_bmasks[i] : 0x0F;
+        const char *lbl[4];
+        group_short_labels(g, lbl);
+
+        /* Row 1: Group number + 4 short block labels */
+        snprintf(buf, sizeof(buf), "%03u", g);
+        draw_text(1, y, buf, COL_ORANGE, COL_BLACK, 1);
+        for (int b = 0; b < 4; b++) {
+            bool on = (mask & (1u << b)) != 0;
+            draw_text(22 + b * 27, y, lbl[b], on ? COL_DIM : COL_DARK, COL_BLACK, 1);
+        }
+
+        /* Row 2: Cached live values (dimmed "-" if masked off) */
+        const app_group_snap_t *gs = &snap->group_snaps[i];
+        for (int b = 0; b < 4; b++) {
+            bool on = (mask & (1u << b)) != 0;
+            if (!can_live || gs->group != g) {
+                draw_text(22 + b * 27, y + 8, "--", COL_SLATE, COL_BLACK, 1);
+            } else if (!on) {
+                draw_text(22 + b * 27, y + 8, "OFF", COL_DARK, COL_BLACK, 1);
+            } else {
+                char vb[6];
+                fmt_cell_compact(gs->vals[b], vb);
+                draw_text(20 + b * 27, y + 8, vb, (b == 0) ? COL_WHITE : COL_GREEN, COL_BLACK, 1);
+            }
+        }
+        y += 19;
+        if (shown < 3 && (i + 1) < gc) {
+            fill_rect(0, y - 2, 128, 1, COL_DARK);
+        }
+    }
+
+    /* Bottom live carousel line (when space allows and carousel polled something) */
+    if (snap->carousel_enabled && snap->carousel_last_grp > 0 && y <= 104) {
+        const app_group_snap_t *cs = &snap->carousel_last_snap;
+        const char *cl[4];
+        group_short_labels(cs->group, cl);
+        char v1[6], v2[6];
+        fmt_cell_compact(cs->vals[1], v1);
+        fmt_cell_compact(cs->vals[2], v2);
+        snprintf(buf, sizeof(buf), "C%03u %s:%s %s:%s", cs->group, cl[1], v1, cl[2], v2);
+        buf[21] = '\0';
+        draw_text(1, 105, buf, COL_DIM, COL_BLACK, 1);
+    }
+}
+
 static void draw_page_drive(const telemetry_snapshot_t *snap, uint64_t now) {
     bool can_live = (snap->can.state == SUBSYS_OK) && (now - snap->can_last_us < 1500000ULL);
     bool imu_live = (snap->imu.state == SUBSYS_OK) && (now - snap->imu_last_us < 500000ULL);
@@ -386,9 +518,10 @@ void ssd1351_render_telemetry(const telemetry_snapshot_t *snap) {
 
     memset(s_fb, 0, sizeof(s_fb));
     draw_status_bar(snap);
-    if (snap->page == 0) draw_page_drive(snap, now);
-    else if (snap->page == 1) draw_page_gmeter(snap);
-    else draw_page_diag(snap, now);
+    if (snap->page == 0)      draw_page_blocks(snap, now);
+    else if (snap->page == 1) draw_page_drive(snap, now);
+    else if (snap->page == 2) draw_page_gmeter(snap);
+    else                      draw_page_diag(snap, now);
     draw_missing_banner(snap);
     flush_fb();
 }
