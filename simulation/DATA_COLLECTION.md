@@ -15,7 +15,7 @@ A field-ready protocol for collecting high-quality vehicle, powertrain, suspensi
 
 ## 2. Current Baseline vs. Remaining Gaps
 
-What is already calibrated from [`combined.txt range 0 to 149248.csv`](../combined.txt%20range%200%20to%20149248.csv), `GLI Model7.blend`, and `Audio from Jan 23/`, versus what is still estimated or defaulted:
+What is already calibrated from a local VCDS + IMU + GPS drive log, `GLI Model7.blend`, and local exhaust recordings, versus what is still estimated or defaulted:
 
 | Parameter Group | Key Parameters | Status | Current Value / Source | Best Data to Refine It |
 | --- | --- | --- | --- | --- |
@@ -235,7 +235,7 @@ Avoid splicing into the powertrain CAN bus—poll through the **OBD-II port (`J1
 ### 7.2 Viofo A329S Dashcam Processing Prep (4K Front / 2K Rear / 2K Interior)
 Treat dashcam footage (~1 Hz embedded GPS) as a **visual QA and secondary-extraction layer**:
 
-- **Front 4K / Rear 2K:** horizon-based pitch & roll (dive/squat/body roll in deg/G), road grade/surface/curb context, and replay cross-checking.
+- **Front 4K / Rear 2K:** horizon-based pitch & roll (dive/squat/body roll in deg/G), road grade/surface/curb context, and dynamics cross-checking.
 - **Interior 2K:** steering wheel angle tracking, shift/gear timing, cluster RPM/speed/boost sanity checks, and cockpit FOV/lighting reference.
 - **Sync & storage:** align clips to telemetry logs via the start-of-run sync marker (or embedded GPS timestamp + audio shift cuts); keep raw videos outside `simulation/public/`.
 - **Local tool readiness (verified):** `ffmpeg`, `ffprobe`, `tesseract`, and `python3` (`numpy`, `scipy`, `cv2`, `PIL`, `matplotlib`) are installed for building and running the `simulation/tools/` dashcam pipeline.
@@ -254,8 +254,8 @@ python3 tools/extract_cv_features.py --trio-dir tmp/dashcam/dashcam_session_a
 python3 tools/overlay_dashcam.py --trio-dir tmp/dashcam/dashcam_session_a --start 124 --duration 15
 ```
 
-- **Phase 2 video-only extraction (`extract_cv_features.py`):** writes `telemetry_cv.csv` (`5 Hz`), updates `telemetry.csv` (`1 Hz`), `cv_report.json`, and `cv_diagnostics.png`. Every lens gets a `0..1` quality score and flags (`dark`, `glare`, `blur`, `occluded`, `rain_streaks`, `visor_block`, `ice_haze`); low-confidence outputs are left blank instead of emitting garbage, and Front/Rear optical flow falls back cleanly to a single clear camera when one is blocked.
-- **Verified baseline (`dashcam_session_a`):** `corr(vis_yaw, gps_yaw) = 0.902`, `corr(steer_est_deg, gps_yaw) = 0.910`, `97.7%` pitch/roll/yaw coverage, `F/R consistency = 0.692` (direct interior emblem matching is best as a near-center check; `steer_est_deg` handles full `360°+` turns and sunvisor occlusion).
+- **Phase 2 video-only extraction (`extract_cv_features.py`):** writes `telemetry_cv.csv` (`5 Hz`), updates `telemetry.csv` (`1 Hz`), `cv_report.json`, and `cv_diagnostics.png`. Every lens gets a `0..1` quality score and flags (`dark`, `glare`, `blur`, `occluded`, `rain_streaks`, `visor_block`, `ice_haze`); low-confidence outputs are left blank instead of emitting garbage, and Front/Rear optical flow falls back cleanly to a single clear camera when one is blocked. It also applies `EmblemSteeringTracker` sign-corrected rotation and automatic per-camera pitch-tilt yaw→roll decoupling (`|corr| >= 0.25 && |slope| >= 0.04`).
+- **Verified baseline (`dashcam_session_a`):** `corr(vis_yaw, gps_yaw) = 0.902`, `corr(steer_est_deg, gps_yaw) = 0.910`, `97.7%` pitch/roll/yaw coverage, `F/R consistency = 0.755` post-decoupling (up from `0.692`; `steer_est_deg` handles full `360°+` turns and sunvisor occlusion).
 
 Note on Viofo A329S (`dashcam_session_a`): all 3 MP4s embed the Novatek `moov.'gps '` / `mdat 'freeGPS '` index (92 bytes used per chunk, GPS only—no embedded G-sensor), share the **same mono cabin mic audio stream**, and carry cached pre-fix GPS coordinates flagged automatically as `gps_stale=1` until live lock.
 

@@ -20,31 +20,35 @@ Exported via [`tools/export_car.py`](tools/export_car.py) from `GLI Model7.blend
 | Parameter | Value | Notes |
 | --- | ---: | --- |
 | Source blend | `GLI Model7.blend` | Backward-compatible with `real_data_test.blend` |
-| Wheelbase | `2.578 m` | Mk5 Jetta GLI (A5/1K) reference (`scaleFactor = 0.669573`) |
-| Track (Front / Rear) | `1.4916 m` / `1.4916 m` | Symmetric mirrored wheel hubs |
-| Length (incl. hitch) | `4.7602 m` | Body + rear hitch ball |
-| Width (incl. mirrors) | `2.006 m` | Mirror-to-mirror |
-| Height (hood closed) | `1.4176 m` | Sport-lowered stance (`HoodPivot` zeroed from `-53.13°` open) |
-| Ground clearance | `0.1095 m` | Lowest underbody / chassis bounding plane |
-| Tire radius / width | `0.3089 m` / `0.2151 m` | Measured perpendicular to empty spin axis |
-| Wheel radial runout | **`0.300–0.301 mm`** (all 4) | Aligned to `tireeempyty` / `Rim 2 Empty.local_z` (incl. lug bolts & front rotors) |
-| Raw → exported tris | `2,443,805` → `797,537` | `169` meshes, `23.48 MB` GLB (git-ignored) |
+| Wheelbase | `2.578 m` | Mk5 Jetta GLI (A5/1K) reference (`scaleFactor = 0.668285`) |
+| Track (Front / Rear) | `1.4888 m` / `1.4888 m` | Symmetric mirrored wheel hubs |
+| Length (incl. hitch) | `4.751 m` | Body + rear hitch ball |
+| Width (incl. mirrors) | `2.0021 m` | Mirror-to-mirror |
+| Height (hood closed) | `1.4148 m` | Saved closed in `GLI Model7.blend` |
+| Ground clearance | `0.1046 m` | Lowest underbody / chassis bounding plane |
+| Tire radius / width | `0.3083 m` / `0.2147 m` | Measured perpendicular to empty spin axis |
+| Wheel radial runout | **`0.300 mm`** (all 4) | Independent rear empties + balanced front rotors |
+| Raw → exported tris | `2,496,865` → `816,261` | `179` pre-merge → **`40` merged glTF meshes** (`51` nodes), **`5.2 MB` Draco GLB** |
 | Coordinate system | `+Z` fwd, `+Y` up, `+X` left | glTF 2.0 standard (`export_yup=True`) |
 
-#### Exported Mesh Breakdown (`GLI Model7.blend`)
+#### Exported Mesh Breakdown (`GLI Model7.blend`, pre-merge)
 | Category | Meshes | Raw Tris | Exported Tris | Key Assemblies |
 | --- | ---: | ---: | ---: | --- |
-| Exterior | `41` | `772,524` | `381,167` | `Body`, pivoted `HoodPivot`→`Hood`, doors, windows, lamps, mirrors, bumper, trunk, hitch, emblem |
-| Interior | `32` | `373,535` | `178,608` | `Dash`, `Floorpan/carpet`, `Mirrorable Console`, front & rear seats, pillars, rearview mirror, pedals, `SteeringWheel` (6-part rotating assembly), textured `RPM Face` / needles / MFD |
-| Exhaust | `5` | `25,624` | `21,668` | `Exhaust Curve`, `Resonator`, `Muffer`, `Exhaust Tips Y`, `Exhaust Tips` |
-| Engine / Underbody | `87` | `584,554` | `144,936` | `Valve Cover`, `Cylinder Head Faces, Array`, `Intake Faces, Array`, `Pistons`, `Crank Pulley`, `Alternator Bracket`, `Oil Cooler`, `Camshaft Gear`, `Intercooler`, cold-air intake (`Cylinder.018`/`Cylinder.019` w/ embedded `filter` texture), shifter linkage & cables, suspension arms/axles/shocks |
-| Wheels & Brakes | `4` | `687,568` | `71,158` | `Wheel_FL`/`FR` (`Tire` + `Rim` + `Lug Bolt` + `Rotor Face`), `Wheel_RL`/`RR` (`Tire` + `Rim` + `Lug Bolt`) |
+| Exterior | `37` | `678,532` | `351,762` | `Body`, pivoted `HoodPivot`→`Hood`, doors, windows, lamps, mirrors, bumper, trunk, hitch, emblem |
+| Interior | `33` | `424,082` | `191,036` | `Dash`, `Floorpan/carpet`, console, front & rear seats, pillars, rearview mirror, `SteeringWheel`, textured `RPM Face` / live `ClusterRpmNeedle` & `ClusterSpeedNeedle` |
+| Interior Detail | `6` | `77,493` | `18,202` | Pedals, seat adjuster, trunk hardware |
+| Exhaust | `6` | `39,384` | `35,428` | `Exhaust Curve`, `Resonator`, `Muffer`, `Exhaust Tips Y`, `Exhaust Tips` |
+| Engine | `15` | `277,272` | `69,496` | `Valve Cover`, cylinder head, intake, animated `Pistons`/`Conrod`/`Crank Pulley`/`Camshaft Gear`, intercooler, cold-air intake |
+| Underbody | `76` | `245,870` | `72,074` | Shifter linkage & cables, live `Susp_*` arms/axles/shocks, decimated tie rod (`TIE_ROD_TRI_CAP = 4,000`) |
+| Wheels & Brakes | `4` | `754,128` | `78,159` | `Wheel_FL`/`FR` + independent `Wheel_RL`/`RR` (`Tire` + `Rim` + `Lug Bolt` + `Rotor`) |
 
 #### Interactive Rig Metadata (`car_manifest.json`)
-- **4-Bar Pivoted Hood**: `HoodPivot` closed flush at the cowl (`openOffset` + `openAngleDeg: -53.13°`, both zeroed during export so the hood seats cleanly against the fenders/headlights; smoothly animated via `O` or HUD button)
-- **Live Steering Wheel**: `SteeringWheel` at `[0.3465, 0.8713, 0.3953]` aligned to `Steering Wheel Empty 2` (rotates CCW for left turns at `13.5×` wheel angle)
-- **Cockpit Driver Eye**: `[0.3465, 1.0550, -0.1047]` (centered behind steering wheel, between dash top and windshield header)
-- **Animated 2.0T FSI Engine Internals (`Grp_Engine`)**: `EngineCrankPulley` (`1×` RPM), `EngineCamGear` (`0.5×` RPM), `EngineBoreFrame` (tilted `15.3°` bore axis) containing `EnginePistons_14` / `EnginePistons_23` (split 180° slider-crank stroke) and `EngineConrod` (Cyl 1 wrist-pin pivoted connecting rod). Speed modes: `Real 1×` (default), `Slow 1/10×`, `Inspect 1/60×`, `Off`.
+- **4-Bar Pivoted Hood**: `HoodPivot` saved closed flush at the cowl (`y = 0.9223 m`, `openAngleDeg: 0.0`, smoothly animated via `O` or HUD button)
+- **Live Steering Wheel**: `SteeringWheel` at `[0.3458, 0.8696, 0.3967]` aligned to `Steering Wheel Empty 2` (rotates CCW for left turns at `13.5×` wheel angle)
+- **Live Cluster Needles**: `ClusterRpmNeedle` and `ClusterSpeedNeedle` split from the mirrored needle mesh and pivoted on their own local dial axes
+- **Cockpit Driver Eye**: `[0.3598, 1.1292, -0.1158]` (`driverEyePitchRad = -0.1597`), derived from Blender's `Driver View` camera, with configurable **Cabin FOV** and **Invert Camera Look (X & Y)**
+- **Live Suspension Arms**: `Susp_<side>_<tag>` nodes animated from per-wheel compression
+- **Animated 2.0T FSI Engine Internals (`Grp_Engine`)**: `EngineCrankPulley` (`1×` RPM), `EngineCamGear` (`0.5×` RPM), `EngineBoreFrame` containing `EnginePistons_14` / `EnginePistons_23` (`stroke = 94.63 mm`, `crankRadius = 47.31 mm`) and `EngineConrod` (`L = 0.144 m`). Speed modes: `Real 1×` (default), `Slow 1/10×`, `Inspect 1/60×`, `Off`.
 
 #### Graphics Quality Modes & Anti-Flicker Pipeline
 - **6 Render Groups under `Chassis`**: `Grp_Exterior`, `Grp_Interior`, `Grp_InteriorDetail` (pedals, seat adjuster, trunk hardware), `Grp_Exhaust`, `Grp_Engine`, `Grp_Underbody` (under-floor shifter linkage, cables, suspension arms/shocks).
@@ -103,11 +107,13 @@ Extracted via [`tools/analyze_log.py`](tools/analyze_log.py) from `149,248` VCDS
   - Sliders: Ride Height `-55..+45 mm`, Front/Rear Springs `18–75` / `16–68 kN/m`, Bump & Rebound Dampers `0.35–2.20×`, Front/Rear Sway Bars `0–45 kN/m`.
 - **Joystick / Gamepad Pedal Modes**: `Auto` *(default — triggers-only on `standard` dual-stick pads like PS3/PS4/PS5/Xbox so Right Stick X never latches as brake and thumb tilt never drags brake; calibrated raw `evdev` triggers on 6+ axis Linux pads; Stick Y fallback only on simple single-stick joysticks)*, `Triggers`, `Stick Y`, `Pedals`, with live readout (`STR / GAS / BRK %`) and `0.08` worn-trigger deadzone.
 - **Audio Default-On**: `SoundEngine` initializes and attempts autoplay immediately on load; if a browser policy suspends audio, the first click, key press, touch, or gamepad input resumes it automatically (and plays the cold-start clip once).
-- **Engine Stage Presets**:
-  - `Stock`: boost `0.64×`, power `0.78×`, spool `2.6`, redline `6,500`, shift `0.45 s`
-  - `BPY Tune` (logged baseline): boost `1.00×`, power `1.00×`, spool `2.9`, redline `6,800`, shift `0.45 s`
-  - `K04`: boost `1.28×`, power `1.32×`, spool `3.3`, redline `7,200`, shift `0.24 s`
-  - `Stage 3+`: boost `1.56×`, power `1.58×`, spool `4.0`, redline `7,600`, shift `0.16 s`
+- **Engine Stage Presets** (synced between HUD drawer and **Tuning Studio**, `U` key):
+  - `Stock K03`: boost `0.72×`, power `0.90×`, spool `2.6`, redline `6,500`, shift `0.45 s` (`~205 hp / 207 lb-ft @ 12.2 PSI`)
+  - `BPY Tune` (logged baseline): boost `1.00×`, power `1.00×`, spool `2.9`, redline `6,800`, shift `0.45 s` (`~254 hp / 264 lb-ft @ 17.0 PSI`)
+  - `K04 Upgrade`: boost `1.28×`, power `1.14×`, spool `3.3`, redline `7,200`, shift `0.24 s` (`~335 hp / 343 lb-ft @ 21.7 PSI`)
+  - `Stage 3+ Big Turbo`: boost `1.56×`, power `1.26×`, spool `4.0`, redline `7,600`, shift `0.16 s` (`~424 hp / 425 lb-ft @ 26.5 PSI`)
+- **Transmission Options**: VW `02Q` 6MT (default) or simulated **`DQ250` 6-speed DSG** (`D`/`S`/`M` modes, optional DQ250 ratios `4.059 / 3.136 FD`, Launch Control by holding Brake + Gas while stopped in `S`/`M`).
+- **Tuning Studio (`TuningScreen.ts`, `U` key)**: Full-screen overlay with live **KPI strip** (HP, WHP, torque, boost, 0–60, 0–100, 1/4 mi, 60–0, top speed, peak G, 70 mph cruise HP), 3 interactive Canvas2D charts (power/torque/boost curve, gearing sawtooth, acceleration profile), expanded names + `?` tooltips with `vehicle_truth.json` tier/posterior badges, and two-way sync with the HUD drawer. Computed by pure-TS `PerformanceCalc.ts`.
 - **Engine Sliders**: Boost Scale `0.45–1.75×`, Power Scale `0.60–1.80×`, Spool Rate `1.0–8.0`, Redline `6,000–8,000`, Shift Time `0.08–0.60 s`, Final Drive `0.80–1.25×`
 
 ### 1.5 Paint Presets & Material Classification (`CarShaders.ts`)
@@ -147,17 +153,20 @@ Layered procedural FX: K03 turbo spool whistle (`> +1.5 PSI`), diverter-valve BO
 
 ### 1.7 Tracks & World Modes
 - **Proving Ground** (`TestTrack.ts`): `800 × 800 m` asphalt pad, `402 m` quarter-mile strip, `15/30/45 m` skidpad circles, slalom cones, cosine speed bumps, articulation bumps, and test ramp.
-- **Banked Speedway Loop** (`BankedTrack.ts` / `BankedTrackMath.ts`): `1,205.5 m` closed stadium oval (`320 m` straights, `90 m` turn radius, `18 m` wide asphalt, progressive **`18°` banking** easing smoothly onto flat straights, red/white curbing, chevron boards, outer SAFER barrier wall-slide constraint, start/finish gantry, live lap timer). Physics fits a tilted road plane (`roadPitch`, `roadRoll`) to all 4 wheel contacts with slope/banking gravity and centripetal normal-load boost.
+- **Banked Speedway Loop** (`BankedTrack.ts` / `BankedTrackMath.ts`): `1,205.5 m` closed stadium oval (`320 m` straights, `90 m` turn radius, `18 m` wide asphalt, progressive **`18°` banking** easing smoothly onto flat straights, red/white curbing, chevron boards, outer SAFER barrier wall-slide constraint, start/finish gantry, live lap timer).
+- **Mountain Pass** (`MountainTrack.ts` / `MountainTrackMath.ts`): Seeded procedural alpine loop (`~3 km`, shelf roads, switchbacks, bored rock tunnels, partial cliffside guardrails with open drop-offs, `NEW` seed regen).
+- **Infinite Open World** (`InfiniteWorld.ts` / `InfiniteWorldMath.ts`): Seeded chunk-streamed rolling highway & terrain (`±10 km+`, 3- and 4-way intersections with STOP/street signs, elevation-hugging crossroads, biome labels, odometer, `NEW` seed regen).
+- **6-DOF Physics & Camera Lock**: Unified 6-DOF quaternion rigid-body solver (`VehicleDynamics.ts`, `240 Hz` substeps — see [`PHYSICS_ARCHITECTURE.md`](PHYSICS_ARCHITECTURE.md)). `CameraRig.ts` slerps and locks cockpit/hood/wheel views directly to `bodyQuat` + `rideHeightOffsetM` to prevent clipping during flips or heavy inclines; cabin view inverts Y look by default (drag UP looks UP), with a persisted **Invert Camera Look (X & Y)** toggle.
 
 ### 1.8 Server & Controls
 - **Dev / Preview Server** (`vite.config.ts`): Listens on **`0.0.0.0:5173`** (preview `0.0.0.0:4173`).
 - **Keyboard & Mouse**:
-  - `WASD` / Arrows: Drive & Steer | `Space`: Handbrake / Replay Play-Pause
+  - `WASD` / Arrows: Drive & Steer | `Space`: Handbrake
   - `MMB` Drag: Orbit / look around | `Shift+MMB` / `RMB` Drag: Pan target | `Scroll` (`1.1–24 m`) / `V` (or double `MMB`): Zoom / Reset camera
   - `C`: Cycle Camera (`Chase` / **`Cockpit`** / `Hood` / `Orbit` / `Wheel`) | **`O`**: Open / Close Hood (animated `HoodPivot`)
-  - `L`: Switch Track | `Q`/`E`: Shift | `M`: Auto/Manual | `H`: Headlights (also dims cluster glow) | `N`/`K`: Mute / Cold Start | `R`: Reset
+  - `L`: Switch Track | `Q`/`E`: Shift | `M`: Auto/Manual | `U`: Tuning Studio | `P`: FPS Debug Overlay | `H`: Headlights (also dims cluster glow) | `N`/`K`: Mute / Cold Start | `R`: Reset
 - **Joystick / Gamepad (`InputController.ts`)**:
-  - Standard Gamepads (`Xbox/PS/Switch`): `LS` steer (`0.08` deadzone, `1.35` curve), `RT`/`LT` analog gas/brake, `A`/`B` handbrake, `LB`/`RB` shift, `X` auto/manual, `Y` camera, `RS` orbit cam, `R3` reset cam, `Start` reset car, `D-pad Up/Left/Right` lights/replay/track.
+  - Standard Gamepads (`Xbox/PS/Switch`): `LS` steer (`0.08` deadzone, `1.35` curve), `RT`/`LT` analog gas/brake, `A`/`B` handbrake, `LB`/`RB` shift, `X` auto/manual, `Y` camera, `RS` orbit cam, `R3` reset cam, `Start` reset car, `D-pad Up/Right` lights/track.
   - Generic Joysticks / Wheels: `axis 0` steer, `axis 1` throttle/brake, trigger handbrake, buttons shift/camera/reset.
 - **Mobile Landscape Layout & Multi-Touch (`utils/mobile.ts`, `Hud.ts`, `CameraRig.ts`)**:
   - Auto-detects coarse-pointer / mobile UAs (`isMobileDevice()` / `isTouchCapable()`), shows a portrait-rotate prompt (`Continue Anyway` dismissible), auto-selects **`Medium`** graphics (`1024` shadows, `dpr <= 1.25`, auto-shows Engine when hood opens), hides the desktop tachometer & drawer behind **`MENU`**, and displays a compact safe-area-padded top HUD strip (`MPH`, `Gear`, `RPM`, `Boost`, `CAM`, `HOOD`, `TRACK`, `AUDIO`, `MENU`, `⛶`).
@@ -166,7 +175,7 @@ Layered procedural FX: K03 turbo spool whistle (`> +1.5 PSI`), diverter-valve BO
 ### 1.9 GitHub Pages Deployment Readiness
 - `vite.config.ts` sets `base: './'` and all runtime fetches (`models/`, `data/`, `audio/`) flow through [`src/utils/assets.ts`](src/utils/assets.ts) (`assetUrl()`), so `dist/` deploys cleanly under any subpath (`https://<user>.github.io/<repo>/`).
 - **Important for a separate GitHub Pages repo**: `gli_car.glb` and `audio/*.wav` (`0.67 MB`) are **git-ignored** in this workspace (or shipped via the clean publish branch). Deploy the built `simulation/dist/` folder (e.g., via `gh-pages` or GitHub Actions artifact upload) rather than committing source `.blend`/`.csv` files.
-- **Recommended optional improvements** before public Pages launch: Draco/meshopt compress `gli_car.glb` (`23.5 MB` → ~`3–5 MB` for faster mobile loads) and compress `audio/*.wav` to `.ogg`/`.m4a`.
+- **Model & audio footprint**: `gli_car.glb` uses static mesh merging (`179` → `40` glTF meshes) and **Draco level-6 compression** (**`5.2 MB`**, decoded from `public/draco/`). Audio WAV loops total `0.67 MB`. A built-in **FPS Debug Overlay (`P`)** reports live FPS, frame ms, draw calls, triangles, geometries/textures, shader programs, active preset/DPR, and heap usage.
 
 ---
 
@@ -182,20 +191,22 @@ simulation/
 ├── package.json / tsconfig.json / vite.config.ts (host: 0.0.0.0)
 ├── tools/
 │   ├── export_car.py                # Blender -> GLB + car_manifest.json (Mk5 2.578 m, 0.30 mm runout)
-│   ├── analyze_log.py               # VCDS/IMU/GPS CSV -> bpy_calibrated_profile.json + replay JSON
+│   ├── analyze_log.py               # VCDS/IMU/GPS CSV -> bpy_calibrated_profile.json (local optional replay export)
 │   └── prepare_audio.py             # FLAC/M4A -> seamless RMS-normalized WAV loops + audio_manifest.json
 ├── public/
 │   ├── models/  (car_manifest.json tracked; gli_car.glb git-ignored)
 │   ├── data/    (bpy_calibrated_profile.json, vehicle_truth.json, uncertainty_posterior.json)
+│   ├── draco/   (Draco WASM/JS decoder)
 │   └── audio/   (audio_manifest.json tracked; *.wav git-ignored)
 └── src/
     ├── main.ts, style.css
     ├── audio/SoundEngine.ts
-    ├── camera/CameraRig.ts
-    ├── input/InputController.ts     # Keyboard + HTML5 Gamepad/Joystick
-    ├── ui/Hud.ts                    # Cluster, tuning drawer, paint swatches
-    ├── world/ (TestTrack.ts, BankedTrackMath.ts, BankedTrack.ts)
-    └── vehicle/ (VehicleConfig.ts, CarShaders.ts, Powertrain.ts, VehicleDynamics.ts, CarModel.ts, __verify_sim.ts)
+    ├── camera/CameraRig.ts          # 6-DOF bodyQuat-locked cabin/hood/wheel + chase/orbit
+    ├── input/InputController.ts     # Keyboard + HTML5 Gamepad/Joystick + touch
+    ├── ui/ (Hud.ts, ParameterHelp.ts, TuningScreen.ts)
+    ├── utils/ (assets.ts, ConfigStore.ts, mobile.ts)
+    ├── world/ (TestTrack.ts, BankedTrackMath.ts, BankedTrack.ts, MountainTrackMath.ts, MountainTrack.ts, InfiniteWorldMath.ts, InfiniteWorld.ts)
+    └── vehicle/ (VehicleConfig.ts, CarShaders.ts, PerformanceCalc.ts, Powertrain.ts, VehicleDynamics.ts, CarModel.ts, __verify_sim.ts)
 ```
 
 ```bash

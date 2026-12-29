@@ -50,10 +50,12 @@ logger/
 ├── README.md              # Stage 1 overview, hardware matrix & roadmap (this file)
 ├── WIRING.md              # ESP32-S3 pinout, voltage-level traps, OBD-II pass-through & TLV1117 notes
 ├── SYNC_STRATEGY.md       # No-GPS time alignment & geolocation via Viofo A329S + OBD speed + sync taps
-├── SCHEMA_AND_DISPLAY.md  # SD log format, dual-core ring buffer design & 128×128 telemetry UI layout
-├── .gitignore             # Ignores PlatformIO builds, firmware binaries, and raw SD logs
-└── (next) firmware/       # ESP-IDF 6.0 CMake project (ESP32-S3-N16R8)
-└── (next) tools/          # SD-log converter & dashcam-align Python scripts
+├── SCHEMA_AND_DISPLAY.md  # SD log format, dual-core ring buffer, 4-page OLED UI & Wi-Fi AP web API
+├── POLLING_STRATEGY.md    # Core Fast + Slow Carousel TP 2.0 scheduler rationale
+├── TP20_MED91.md          # Captured MED9.1 VW TP 2.0 + Turbo Mode handshake blueprint
+├── .gitignore             # Ignores builds, firmware binaries, and raw SD logs
+└── firmware/main/         # ESP-IDF 6.0 CMake project: main, mcp2515, tp20_kwp, kwp_catalog,
+                           #   dtc_lookup, adxl345, sd_logger, ssd1351, web_ui, board_config, app_state
 ```
 
 ---
@@ -73,7 +75,8 @@ logger/
 ### Phase 2 — Workbench `MED9.1` CAN Integration (`120 Ω = ON`)
 - [x] Re-verify `MCP2515` receive at `500 kbps` (`8 MHz` crystal, `CNF=00 91 01`, `75%` sample point, `LOOPBACK PASS`) + clean `MED9.1` frames (`0x280`, `0x288`, `0x284`, `0x380`, `0x480`, `0x488`, `0x580`, `0x588`).
 - [x] **Native `VW TP 2.0 + Turbo Mode` poller verified live on `MED9.1` (`3C0 907 115 S`)** — **`33 Hz` total (`11 Hz/group` across `002`, `115`, `118`)**, `500 Hz` IMU, `DRP=0`, `E=00` (exact match to VCDS!).
-- [ ] Render live telemetry + `CAN` / `SD` health badges on the `128×128` RGB display at `~15–20 Hz`.
+- [x] Render live telemetry + `CAN` / `SD` health badges on the `128×128` RGB display (4-page `SSD1351` UI: **Blocks** default, **Drive**, **G-Meter**, **Diagnostics**).
+- [x] **Wi-Fi SoftAP phone web UI** (`GLI-Logger` / `mk5gli20t` → `http://192.168.4.1`): Core+Carousel selector, 135-group KWP catalog with presets/export/import, DTC read/clear/save/CSV export.
 - [x] Passively sniff VCDS reading `01-Engine` blocks (`002`, `115`, `118`) + **Turbo Mode** (`83 03 ...` → `2.0×` faster polling!) — full blueprint saved to [`TP20_MED91.md`](TP20_MED91.md).
 
 ### Phase 3 — First In-Car Drive Test (`120 Ω = OFF!`)

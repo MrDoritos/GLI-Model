@@ -40,31 +40,30 @@ Every quirk below was measured directly from the `.blend` files and enforced in 
   - Axes: **`-Y` forward**, **`+Z` up**, **`+X` driver-left**, **`-X` passenger-right**.
   - When converting to glTF / standard right-handed `+Y`-up engines (`+Z` forward, `+Y` up, `+X` left): `(x, y, z)_blender -> (x, z, -y)_gltf`.
 - **`real_data_test.blend`** (legacy wrapper) nests the car under **`Car Orientation`** — transform every object by `Car Orientation.matrix_world.inverted()` first.
-- **Scale normalization**: Raw wheelbase is `~3.8502` Blender units. Normalize to the real **Mk5 VW Jetta GLI (A5/1K)** wheelbase of **`2.578 m`** (`scaleFactor = 0.669573` in `GLI Model7.blend`, `0.663706` in `real_data_test.blend`). Center `X`/`Y` on the midpoint of all 4 wheel hubs and shift `Z` so the lowest tire contact vertex sits at `0.0 m`.
+- **Scale normalization**: Raw wheelbase is `~3.8576` Blender units. Normalize to the real **Mk5 VW Jetta GLI (A5/1K)** wheelbase of **`2.578 m`** (`scaleFactor = 0.668285` in current `GLI Model7.blend`, `0.663706` in `real_data_test.blend`). Center `X`/`Y` on the midpoint of all 4 wheel hubs and shift `Z` so the lowest tire contact vertex sits at `0.0 m`.
 - **Non-uniform object scale**: `Body` carries scale `(0.7248, 1.0907, 0.7248)` and `Dash` carries `(1.0, 0.3521, 1.0)`. Always bake evaluated vertices through `eo.matrix_world` rather than assuming unit scale.
 
-### 2.2 Wheel Balance, Mirroring & Camber/Toe Hub Rig
-- The wheel meshes (`Tire Basic`, `Rim 2`, `Rim 2 Center Cap`, `Bolts`) are modeled as a **single `FR` corner** mirrored across `X = 0` and **`Wheel Empty Mirror Y`** (`Wheel Empty Mirror Y.001` in `real_data_test.blend`).
-- **Spin-axis wobble trap**: Rotating wheel vertices around world `+X` introduces **`4.5–11.6 mm` radial wobble** because the wheel has intentional static camber/toe (`Rim 2 Empty.local_z` is slightly tilted from world `+X`).
-- **Exact balanced rig (`0.300–0.301 mm` runout on all 4 corners)**:
-  1. Take `FR` hub center from **`tireeempyty`** and spin axis from **`Rim 2 Empty.local_z`**, mirrored symmetrically to `FL`, `RL`, `RR`.
-  2. Split merged wheel meshes by face centroid quadrant (`F` if `y < 0`, `R` if `y >= 0`; `L` if `x > 0`, `R` if `x <= 0`).
-  3. Transform vertices into an orthonormal right-handed wheel-local basis with **`local +X` = exact spin axis**.
-  4. Mount in the runtime engine using a **3-node hierarchy**:
+### 2.2 Wheel Balance, Independent Rear Corners & Camber/Toe Hub Rig
+- **Current `GLI Model7.blend` layout**: Front and rear wheels are now **separate instances** (`Suspension → Front Wheels / Rear Wheels`).
+  - Front: `Tire Basic`, `Rim 2`, `Rim 2 Center Cap`, `Bolts`, `Rotor Alignment Circle` (aligned to `tireeempyty` / `Rim 2 Empty.local_z`, mirrored across `X = 0`).
+  - Rear: `Rear Tire Basic`, `Rear Rims`, `Rear Rim Center Cap`, `Rear Bolts`, `Rear Brake Rotor` — aligned to global axes via independent **`Rear Tire Empty`** and **`Rear Rim Empty`** (no front-to-rear Y mirror required when those empties are present).
+- **Spin-axis wobble trap**: Rotating front wheel vertices around world `+X` introduces **`4.5–11.6 mm` radial wobble** because front wheels carry static camber/toe (`Rim 2 Empty.local_z` is slightly tilted from world `+X`).
+- **Exact balanced rig (`0.300 mm` runout on all 4 corners)**:
+  1. Take `FR` hub center/axis from `tireeempyty` / `Rim 2 Empty.local_z` (mirrored to `FL`), and `RL`/`RR` from `Rear Tire Empty` / `Rear Rim Empty` when present (falling back to `Wheel Empty Mirror Y` on legacy blends).
+  2. Transform vertices into an orthonormal right-handed wheel-local basis with **`local +X` = exact spin axis**.
+  3. Mount in the runtime engine using a **3-node hierarchy**:
      ```text
      WheelPivot (suspension heave Y + steering yaw Y)
        └─ WheelMount (static camber/toe mountQuaternion from Blender empty)
             └─ WheelSpin (pure rotation around local +X)
      ```
-- **Front-only brake rotors**: `Rotor Alignment Circle` is merged into **`FL` and `FR` only** (not rear).
-- **Missing material slot**: `Bolts` has an empty material list — assign a metallic fallback (`Lug Bolt`).
+- **Brake rotors**: All 4 corners support rotors (`Rotor Alignment Circle` on front, `Rear Brake Rotor` on rear).
+- **Missing material slot**: `Bolts` / `Rear Bolts` have empty material lists — assign a metallic fallback (`Lug Bolt`).
 
 ### 2.3 Hood 4-Bar Hinge Pose Quirk
-- `Hood` is parented to **`Hood Pivot Empty`**, which is driven by `Hood Pivot EmptyAction` and was saved **open** in `GLI Model7.blend`.
-- **Hovering-hood trap**: The 4-bar hinge animates **both** translation AND rotation:
-  - Closed: `location = (0.0, 0.0, 0.0)`, `rotation_euler = (0.0, 0.0, 0.0)`
-  - Open: `location = (0.0, +0.0776, +0.2744)` Blender (`openOffset = [0.0, +0.18375, -0.05197] m` in glTF), `rotation_euler = (-53.13°, 0.0, 0.0)`
-- Zeroing only `rotation_euler` leaves the closed hood hovering **`+18.4 cm` too high** above the fenders and bumper! Always zero **both** `location` and `rotation_euler` when evaluating the closed mesh (resulting in `y = [0.6682, 0.9492] m` glTF, matching `real_data_test.blend` to `0.1 mm`), and animate both `openOffset` and `openAngleDeg` together when opening.
+- `Hood` is parented to **`Hood Pivot Empty`**, driven by a 4-bar hinge (`Hood Pivot EmptyAction`).
+- **Current state**: `GLI Model7.blend` now saves the hood **closed** flush at the cowl (`pivot = [0.0, 0.92228, 1.26647] m`, `openOffset = [0.0, 0.0, 0.0]`, `openAngleDeg = 0.0`).
+- **Legacy hovering-hood trap**: On older saves where the hood was left open (`location = (0, +0.0776, +0.2744)`, `rotation_euler = (-53.13°, 0, 0)`), zeroing only `rotation_euler` leaves it hovering **`+18.4 cm` too high** — always zero **both** `location` and `rotation_euler` if exporting an open-hood save.
 
 ### 2.4 Duplicate Geometry, Multi-Collection Links & Excluded Scans
 - **Duplicate front seats trap**: `Front Seat Bottom` has `BOOLEAN (UNION)` modifiers pulling in `Front Seat Top` and `Front Seat Headrest`, plus an `ARRAY(count=2)` modifier creating the passenger seat. Exporting the standalone `Front Seat Top` / `Front Seat Headrest` objects from `Linked Assets → Driver Seat` causes severe Z-fighting duplicates — **exclude them**, keeping only `Front Seat Adjustment`.
@@ -80,24 +79,27 @@ Every quirk below was measured directly from the `.blend` files and enforced in 
   - `For Cursor`, `nov gli for cursor`, `Rotating Assembly Alignment Cylinder`, `Crank Stroke Circle`, `Fender alignment`, `RPM Ring`, `Temp Ring`, `Front Seat Top`, `Front Seat Headrest`, and raw guide curves (`BézierCurve.004/.005/.006`, `Shift Cable 1/2 Bezier`).
 - **Modifier viewport vs. render discrepancy**: `TailLamp`, `Trunk`, and `Trunk TailLamp` have `SUBSURF` with `show_viewport = True` and `show_render = False`. Standard depsgraph evaluation uses viewport state, which produces smoother geometry.
 
-### 2.5 External `.blend` Links & Dependency Cycles
-- `GLI Model7.blend` links 6 local libraries: `EngineBayResizedMeshroom.blend`, `gearbox test4.blend`, `head_mixed.blend`, `instruments.blend`, `seat_driver.blend`, and `turbo_mixed.blend`.
-- **Missing system asset library**: `/snap/blender/5673/4.3/.../essentials_brushes-mesh_texture.blend` logs a harmless missing-file warning (referenced only by a hitch brush texture).
-- **Read-only linked data-blocks**: Linked materials (`mat.library is not None`) raise `AttributeError` if you try to rename them — guard any temporary material renaming with `mat.library is None`.
-- **Armature dependency cycles**: `OBArmature` triggers 2 bone constraint cycles (`Trunk Control.002` ↔ `Trunk Piston`, `Bone.004` ↔ `Bone.007`), and `gearbox test4.blend` triggers 6 gear-constraint cycles during glTF export. Both are harmless for static mesh evaluation.
+### 2.5 External `.blend` Links & Self-Contained Local Workflow
+- **Current `GLI Model7.blend` has zero linked external libraries (`LIBS: []`)** — assets previously linked from `EngineBayResizedMeshroom.blend`, `gearbox test4.blend`, `head_mixed.blend`, `instruments.blend`, `seat_driver.blend`, and `turbo_mixed.blend` have been localized.
+- **Bringing in new photogrammetry scans cleanly (zero cross-links)**: Use `File → Append` (never `Link`) into a temporary `Temp_Scan_Ref` collection, align/remodel your clean mesh against it, then delete the `Temp_Scan_Ref` hierarchy and run `File → Clean Up → Recursive Unused Data-Blocks` so heavy scans never bloat `GLI Model7.blend`.
+- **Legacy linked-blend note**: Older saves still guard `mat.library is None` before renaming temporary materials, and `OBArmature` / `gearbox test4.blend` bone/gear constraint cycles are harmless for static mesh evaluation.
 
-### 2.6 Steering Wheel & 2.0T FSI Engine Animation Rigs
+### 2.6 Steering Wheel, Cluster Needles, Suspension & Engine Rigs
 - **Steering Wheel (`SteeringWheel`)**:
   - 6 children belong to **`Steering Wheel Empty 2`**: `Steering Wheel 2`, `Steering Wheel Airbag`, `Steering Wheel Airbag Emblem`, `Steering Wheel Buttons`, `Steering Wheel Emblem`, and `Steering Column Cover`.
   - Align `local +X` along `Steering Wheel Empty 2.local_z` pointing toward the driver (`y > 0` in Blender / `-Z` in glTF) so **positive rotation turns CCW (left steer)**.
   - Stationary steering column parts (`Cube`, `Cylinder.002`, `Cylinder.004`, `Cylinder.005`) stay under `Grp_InteriorDetail` and do not spin.
+- **Live Cluster Needles (`ClusterRpmNeedle`, `ClusterSpeedNeedle`)**:
+  - Split from the mirrored `RPMNeedle` mesh into two independently pivoted nodes centered on their dial axes and exported under `car_manifest.json → clusterNeedles`.
+- **Live Suspension Arms (`Susp_<side>_<tag>`)**:
+  - Control arms, axles, shocks, and tie rods are exported as live animated nodes (excluded from static merge) and driven from per-corner wheel compression. High-poly tie rod geometry is capped on all platforms via **`TIE_ROD_TRI_CAP = 4,000`**.
 - **2.0T FSI BPY Engine Internals (`Grp_Engine`)**:
   - **`Block`** intentionally has `hide_render = True` so the reciprocating internals remain visible when the hood is open.
   - **15.3° tilted cylinder bore axis** (`Cylinder 1 Bore Top Empty.local_Z`): `(-0.0101, +0.2631, +0.9647)` in Blender.
   - **`Pistons` 4-cylinder split**: Split evaluated mesh into 4 equal-width X buckets along the transverse crank axis:
-    - Outer pair (Cyl 1 & 4) → `EnginePistons_14` (modeled at BDC: `bore_s top = -0.1391`)
-    - Inner pair (Cyl 2 & 3) → `EnginePistons_23` (modeled at TDC: `bore_s top = -0.0045`)
-    - Derived stroke: `0.1346` raw → **`90.08 mm`** (`crankRadius = 45.04 mm`, close to real BPY `92.8 mm`). Both pairs are shifted to **exact mid-stroke at `position = 0`**, then driven with the slider-crank equation:
+    - Outer pair (Cyl 1 & 4) → `EnginePistons_14` (modeled at BDC)
+    - Inner pair (Cyl 2 & 3) → `EnginePistons_23` (modeled at TDC)
+    - Current manifest stroke: **`94.63 mm`** (`crankRadius = 47.31 mm`). Both pairs are shifted to **exact mid-stroke at `position = 0`**, then driven with the slider-crank equation:
       `disp(θ) = R·cos(θ) + sqrt(L² - (R·sin(θ))²) - L` (`L = 0.144 m`).
   - **`EngineCrankPulley`**: Spins **`1×`** crank angle around `Crankshaft Empty.local_Y` (`+X` transverse).
   - **`EngineCamGear`**: Spins **`0.5×`** crank angle around `-Camshaft Gear.local_Z` (`+X` transverse; wrap crank angle modulo `4π` for seamless rotation).
@@ -113,6 +115,7 @@ Every quirk below was measured directly from the `.blend` files and enforced in 
 - **Incorrect `Metallic` values on Blender dielectrics**: Several interior/glass/fabric materials carry high `Metallic` values in Blender (`0.67–0.91` on `Floorpan Carpet`, `Seat Material`, `Soft Touch Plastic Interior`, `New Tinted Glass`, `Clear Plastic`, `Glossy Black (Mirror Body)`). Force **`metalness = 0.0`** in PBR exports for all plastics, glass, rubber, leather, fabric, carpets, lamps, and solid non-metallic paints (`Fahrenheit Yellow LY1C`, `Fahrenheit Orange LD1B`, `Tornado Red LY3D`, `Candy White LB9A`).
 - **Untextured fallback meshes**: Assign sensible defaults to meshes with empty material slots (`Bolts` → `Lug Bolt`, `Front Seat Adjustment` → `Interior ABS Black`, `Temp Back` → `Matte Cluster Plastic`, `Digital screen` → `Cluster Screen`, steel shift cables → `stamped steel`). Deduplicate fallback keys against real exported material names to avoid `.001` duplicates.
 - **Open shells & culling**: Several exterior/trim panels are single-sided open shells with mixed normals. Render materials **double-sided** (`DoubleSide`) and only cast shadows from opaque exterior panels + wheels to avoid self-shadow acne.
-- **Render-group partitioning & decimation hotspots** (`2,443,805` raw → `797,535` exported tris):
-  - High-poly hotspots that dominate raw triangle count if left undecimated: `Rim 2` (`542k`), `Pistons` (`129k`), `Steering tie rod` (`118k`), `Pedal Face` (`90.5k`), `Headlight 2` (`82k`), `Cylinder Head Faces, Array` (`67k`), `Rotor Alignment Circle` (`66.6k`), `Shifter Ball` (`59k`), `Headlight Lamps` (`58k`), `Back Seat Top` (`53k`), `Circle` / `Circle.001` shift springs (`23k` each).
-  - Recommended layer split (implemented as `Grp_*` nodes under `Chassis`): `Grp_Exterior` (`37` meshes), `Grp_Interior` (`29`), `Grp_InteriorDetail` (`11`), `Grp_Exhaust` (`5`), `Grp_Engine` (`14`), and `Grp_Underbody` (`70` — safe to hide in Medium/High real-time modes).
+- **Render-group partitioning, static merge & Draco compression** (`2,496,865` raw → `816,261` exported tris, **`5.2 MB` GLB**):
+  - High-poly hotspots that dominate raw triangle count if left undecimated: `Rim 2` / `Rear Rims`, `Pistons`, `Steering tie rod` (capped at `TIE_ROD_TRI_CAP = 4,000` on all platforms), `Pedal Face`, `Headlight 2`, `Cylinder Head Faces, Array`, `Rotor Alignment Circle`, `Shifter Ball`, `Headlight Lamps`, `Back Seat Top`, `Circle` / `Circle.001` shift springs.
+  - Pre-merge layer split under `Chassis`: `Grp_Exterior` (`37`), `Grp_Interior` (`33`), `Grp_InteriorDetail` (`6`), `Grp_Exhaust` (`6`), `Grp_Engine` (`15`), `Grp_Underbody` (`76`), and `wheels` (`4`).
+  - `merge_static_group_children()` merges static meshes per group while preserving animated prefixes (`Susp_*`, `Wheel_*`, `Cluster*`, `Hood*`), reducing **`179` meshes → `40` glTF meshes** (`51` nodes), then exports with **Draco level-6 compression** (`pos=14`, `normal=10`, `uv=12`, decoded via `public/draco/`).

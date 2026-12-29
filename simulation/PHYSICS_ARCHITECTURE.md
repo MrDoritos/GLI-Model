@@ -1,6 +1,6 @@
 # Unified 6-DOF TypeScript Physics Engine — Requirements & Architecture
 
-> **Status**: Planning specification for branch `typescript_physics_engine`
+> **Status**: Implemented on branch `typescript_physics_engine` (also includes `TuningScreen.ts` + `PerformanceCalc.ts` and `bodyQuat`-locked camera views)
 > **Vehicle Target**: Mk5 VW Jetta GLI (A5/1K, 2006–2008, 2.0T FSI BPY Tuned, FWD, 02Q 6MT / simulated DQ250 DSG)
 
 ---
@@ -98,6 +98,8 @@ All existing tests plus strict 6-DOF assertions must pass:
 - 25% uphill/downhill grade conserves mechanical energy (`E1/E0` within `±0.5%`).
 - Ramp launch achieves genuine air-time with all 4 wheels at full droop (`-85 mm`).
 - Steep `+110.5%` rock face stays fully responsive, finishes shifting, and slides naturally.
+- `CameraRig.ts` slerps and locks cockpit/hood/wheel views directly to `bodyQuat` + `rideHeightOffsetM` (`0.00` position/up error during flips/inclines); cabin view inverts Y look by default with a persisted `Invert Camera Look (X & Y)` toggle.
+- `PerformanceCalc.ts` + `TuningScreen.ts` (`U` key) derive live HP/WHP/torque/boost curves, gearing sawtooth, 0–60, 0–100, 1/4 mi, 60–0, top speed, and 70 mph cruise HP directly from `VehicleConfig`.
 - Flip onto roof slides to a halt via high roof friction and auto-rights cleanly.
 - Strong rotational impulse produces multiple consecutive flips (`> 450°` total rotation).
 - All Mountain Pass, Infinite Open World, DSG, truth-layer, manifest, and PS3 gamepad checks remain green.

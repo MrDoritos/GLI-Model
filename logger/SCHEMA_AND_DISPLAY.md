@@ -74,9 +74,12 @@ t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c
 
 ## 3. Waveshare 1.5" `128×128` 16-bit RGB Display Layout
 
-Use a `128×128` RGB565 in-memory framebuffer (`32 KB`) rendered at **`15–20 Hz`** (fast enough for smooth boost/RPM bars, light on CPU). **Short press** on `GPIO1` cycles between 3 clean pages so text stays huge and glanceable:
+Use a `128×128` RGB565 in-memory framebuffer (`32 KB`) rendered at **`15–20 Hz`** (fast enough for smooth boost/RPM bars, light on CPU). **Short press** on `GPIO1` cycles between **4 pages** (implemented in `firmware/main/ssd1351.c`):
 
-### Page 1 — Drive Telemetry (Default)
+### Page 0 — Live Measuring Blocks (Default)
+Displays the currently active **Core Fast + Slow Carousel** TP 2.0 groups and decoded cell values directly alongside `CAN`/`IMU`/`SD`/`GPS` status badges and poll rate (`Hz`). Keeping block updates decoupled from the Drive page avoids interrupting CAN polling.
+
+### Page 1 — Drive Telemetry
 ```text
 ┌────────────────────────────┐
 │ [CAN●] [SD●]  LOG_0007 12m │ 14 px status bar (green=OK, amber=wait, red=err)
@@ -119,6 +122,25 @@ Use a `128×128` RGB565 in-memory framebuffer (`32 KB`) rendered at **`15–20 H
 │ TIME: 00:12:44  MK: 2      │ Uptime + mark count
 └────────────────────────────┘
 ```
+
+---
+
+## 4. Wi-Fi SoftAP Phone Web UI (`firmware/main/web_ui.c`)
+
+On boot, the logger starts a WPA2 SoftAP (**SSID:** `GLI-Logger`, **Pass:** `mk5gli20t`, **URL:** `http://192.168.4.1`) serving a mobile-friendly configuration and diagnostics page:
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/` | `GET` | Main web UI (Core/Carousel selector, 135-group KWP catalog, presets, DTC tab) |
+| `/api/catalog` | `GET` | Full MED9.1 measuring-block catalog metadata (`kwp_catalog.c`) |
+| `/api/status` | `GET` | Live CAN/TP 2.0, IMU, SD, DTC, and active group/carousel state |
+| `/api/groups` | `POST` | Set Core Fast groups (persisted in NVS) |
+| `/api/carousel` | `POST` | Set Slow Carousel groups (see [`POLLING_STRATEGY.md`](POLLING_STRATEGY.md)) |
+| `/api/dtc/read` | `POST` | Read active fault codes with detailed descriptions (`dtc_lookup.c`) |
+| `/api/dtc/clear` | `POST` | Clear ECU fault codes |
+| `/api/dtc/save` | `POST` | Persist fault snapshot to NVS / SD |
+| `/api/dtc/csv` | `GET` | Download saved fault codes as CSV |
+| `/api/mark` | `POST` | Insert a manual `MARK` sync event into the active SD log |
 
 ### Display Practical Tips (`SSD1351` OLED)
 - **Burn-in protection:** Keep background **true black (`#000000`)**, avoid maxed-out pure white static boxes, and shift UI `±1–2 px` every minute or dim brightness (`0xC1` contrast command) after idle.
