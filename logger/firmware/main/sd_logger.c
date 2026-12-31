@@ -94,19 +94,21 @@ void sd_logger_unmount(sd_logger_t *sd) {
 static size_t format_record(const log_record_t *r, char *buf, size_t cap) {
     if (r->type == REC_IMU) {
         return (size_t)snprintf(buf, cap,
-            "%llu,%lu,IMU,%.4f,%.4f,%.4f,,,,,,,,,,,,,,\n",
+            "%llu,%lu,IMU,%.4f,%.4f,%.4f,,,,,,,,,,,,,,,%.2f,%.2f,%.2f,%.2f\n",
             (unsigned long long)r->t_us, (unsigned long)r->seq,
-            r->ax_g, r->ay_g, r->az_g);
+            r->ax_g, r->ay_g, r->az_g,
+            r->gx_dps, r->gy_dps, r->gz_dps, r->imu_temp_c);
     }
     if (r->type == REC_MARK) {
         return (size_t)snprintf(buf, cap,
-            "%llu,%lu,MARK,%.4f,%.4f,%.4f,,,,,,,,,,,,1,,,\n",
+            "%llu,%lu,MARK,%.4f,%.4f,%.4f,,,,,,,,,,,1,,,,%.2f,%.2f,%.2f,%.2f\n",
             (unsigned long long)r->t_us, (unsigned long)r->seq,
-            r->ax_g, r->ay_g, r->az_g);
+            r->ax_g, r->ay_g, r->az_g,
+            r->gx_dps, r->gy_dps, r->gz_dps, r->imu_temp_c);
     }
     if (r->type == REC_TP20) {
         return (size_t)snprintf(buf, cap,
-            "%llu,%lu,TP20,0x%03lX,%u,%02X%02X%02X%02X%02X%02X%02X%02X,,,,,,,,,,,0,,,\n",
+            "%llu,%lu,TP20,0x%03lX,%u,%02X%02X%02X%02X%02X%02X%02X%02X,,,,,,,,,,,0,,,,,,,\n",
             (unsigned long long)r->t_us, (unsigned long)r->seq,
             (unsigned long)r->can_id, r->can_dlc,
             r->can_data[0], r->can_data[1], r->can_data[2], r->can_data[3],
@@ -114,7 +116,7 @@ static size_t format_record(const log_record_t *r, char *buf, size_t cap) {
     }
     if (r->type == REC_GPS) {
         return (size_t)snprintf(buf, cap,
-            "%llu,%lu,GPS,,,,,%.1f,,,,,,,,,,0,%.7f,%.7f,%lu\n",
+            "%llu,%lu,GPS,,,,,%.1f,,,,,,,,,0,%.7f,%.7f,%lu,,,,\n",
             (unsigned long long)r->t_us, (unsigned long)r->seq,
             r->speed_kph, r->gps_lat_deg, r->gps_lon_deg, (unsigned long)r->gps_ms);
     }
@@ -127,7 +129,7 @@ static size_t format_record(const log_record_t *r, char *buf, size_t cap) {
         if (mask & 0x04) snprintf(c2, sizeof(c2), "%.3f", r->kwp_vals[2]);
         if (mask & 0x08) snprintf(c3, sizeof(c3), "%.3f", r->kwp_vals[3]);
         return (size_t)snprintf(buf, cap,
-            "%llu,%lu,KWP,%03lu,%s,%s,%s,%s,,,,,,,,,,0,,,\n",
+            "%llu,%lu,KWP,%03lu,%s,%s,%s,%s,,,,,,,,,0,,,,,,,\n",
             (unsigned long long)r->t_us, (unsigned long)r->seq,
             (unsigned long)r->can_id, c0, c1, c2, c3);
     }
@@ -147,7 +149,7 @@ static size_t format_record(const log_record_t *r, char *buf, size_t cap) {
     if (r->valid_mask & CAN_BIT_ECUV)    snprintf(s_vlt, sizeof(s_vlt), "%.2f", r->ecu_v);
 
     return (size_t)snprintf(buf, cap,
-        "%llu,%lu,CAN,,,,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,,,,\n",
+        "%llu,%lu,CAN,,,,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,,,,,,,,\n",
         (unsigned long long)r->t_us, (unsigned long)r->seq,
         s_rpm, s_spd, s_map, s_maf, s_thr, s_ped, s_iat, s_tim, s_clt, s_vlt);
 }
@@ -179,8 +181,8 @@ void sd_logger_task(void *arg) {
                     fp = fopen(sd.full_path, "w");
                     if (fp) {
                         const char *hdr =
-                            "# schema=gli_logger_v1,fw=" LOGGER_FW_VERSION
-                            ",imu=ADXL345_400Hz_16g"
+                            "# schema=gli_logger_v2,fw=" LOGGER_FW_VERSION
+                            ",imu=ISM330DHCX_416Hz_16g_500dps"
 #if CAN_USE_TWAI
                             ",can=TWAI_VP230_500k"
 #else
@@ -194,7 +196,7 @@ void sd_logger_task(void *arg) {
 #endif
                             "t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,"
                             "thr_pct,pedal_pct,iat_c,timing_deg,coolant_c,ecu_v,mark,"
-                            "lat_deg,lon_deg,gps_ms\n";
+                            "lat_deg,lon_deg,gps_ms,gx_dps,gy_dps,gz_dps,imu_temp_c\n";
                         size_t hl = strlen(hdr);
                         fwrite(hdr, 1, hl, fp);
                         fflush(fp);
@@ -230,7 +232,7 @@ void sd_logger_task(void *arg) {
         /* Pop records into 4 KB batch buffer */
         log_record_t rec;
         bool saw_mark = false;
-        while (batch_len + 160 < sizeof(s_batch) && log_ring_pop(&rec)) {
+        while (batch_len + 192 < sizeof(s_batch) && log_ring_pop(&rec)) {
             if (rec.type == REC_MARK) saw_mark = true;
             batch_len += format_record(&rec, s_batch + batch_len, sizeof(s_batch) - batch_len);
         }

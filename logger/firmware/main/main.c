@@ -1,4 +1,4 @@
-#include "adxl345.h"
+#include "ism330dhcx.h"
 #include "app_state.h"
 #include "board_config.h"
 #include "dtc_lookup.h"
@@ -268,6 +268,10 @@ void app_trigger_sync_mark(void) {
     rec.ax_g = s_state.ax_g;
     rec.ay_g = s_state.ay_g;
     rec.az_g = s_state.az_g;
+    rec.gx_dps = s_state.gx_dps;
+    rec.gy_dps = s_state.gy_dps;
+    rec.gz_dps = s_state.gz_dps;
+    rec.imu_temp_c = s_state.imu_temp_c;
     s_state.mark_count++;
     s_state.peak_g = 0.0f;
     s_state.flash_until_us = now + 120000ULL; /* 120 ms magenta camera sync flash */
@@ -276,10 +280,10 @@ void app_trigger_sync_mark(void) {
     ESP_LOGI(TAG, "SYNC MARK #%lu @ %llu us", (unsigned long)s_state.mark_count, (unsigned long long)now);
 }
 
-/* ---- Core 1 Task: ADXL345 @ 400 Hz with graceful missing/retry ---- */
+/* ---- Core 1 Task: ISM330DHCX 6-DoF @ 416 Hz (Qwiic I2C0) with graceful missing/retry ---- */
 static void imu_task(void *arg) {
     i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)arg;
-    adxl345_t imu = { 0 };
+    ism330dhcx_t imu = { 0 };
     uint64_t last_retry_us = 0;
     uint64_t rate_window_us = esp_timer_get_time();
     uint32_t rate_count = 0;
@@ -291,17 +295,17 @@ static void imu_task(void *arg) {
         if (!imu.ready) {
             if (now - last_retry_us >= (uint64_t)SUBSYS_RETRY_MS * 1000ULL) {
                 last_retry_us = now;
-                if (adxl345_init(&imu, bus) == ESP_OK) {
+                if (ism330dhcx_init(&imu, bus) == ESP_OK) {
                     app_state_lock();
                     s_state.imu.state = SUBSYS_OK;
-                    snprintf(s_state.imu.detail, 24, "ADXL345 0x%02X", imu.addr);
+                    snprintf(s_state.imu.detail, 24, "ISM330 0x%02X", imu.addr);
                     app_state_unlock();
                     err_streak = 0;
                     last_wake = xTaskGetTickCount();
                 } else {
                     app_state_lock();
                     s_state.imu.state = SUBSYS_MISSING;
-                    snprintf(s_state.imu.detail, 24, "NO 0x53/0x1D");
+                    snprintf(s_state.imu.detail, 24, "NO 0x6B/0x6A");
                     s_state.imu_hz = 0;
                     app_state_unlock();
                 }
@@ -310,34 +314,42 @@ static void imu_task(void *arg) {
             continue;
         }
 
-        float ax = 0, ay = 0, az = 0;
-        if (adxl345_read_g(&imu, &ax, &ay, &az) == ESP_OK) {
+        ism330dhcx_sample_t smp = { 0 };
+        if (ism330dhcx_read(&imu, &smp) == ESP_OK) {
             err_streak = 0;
-            rate_count++;
-            float g_horiz = sqrtf(ax * ax + ay * ay);
+            if (smp.valid) {
+                rate_count++;
+                float g_horiz = sqrtf(smp.ax_g * smp.ax_g + smp.ay_g * smp.ay_g);
 
-            log_record_t rec = {
-                .t_us = now,
-                .type = REC_IMU,
-                .ax_g = ax, .ay_g = ay, .az_g = az,
-            };
-            log_ring_push(&rec);
+                log_record_t rec = {
+                    .t_us = now,
+                    .type = REC_IMU,
+                    .ax_g = smp.ax_g, .ay_g = smp.ay_g, .az_g = smp.az_g,
+                    .gx_dps = smp.gx_dps, .gy_dps = smp.gy_dps, .gz_dps = smp.gz_dps,
+                    .imu_temp_c = smp.temp_c,
+                };
+                log_ring_push(&rec);
 
-            app_state_lock();
-            s_state.ax_g = ax;
-            s_state.ay_g = ay;
-            s_state.az_g = az;
-            if (g_horiz > s_state.peak_g) s_state.peak_g = g_horiz;
-            s_state.imu_last_us = now;
-            if (now - rate_window_us >= 1000000ULL) {
-                s_state.imu_hz = rate_count;
-                rate_count = 0;
-                rate_window_us = now;
+                app_state_lock();
+                s_state.ax_g = smp.ax_g;
+                s_state.ay_g = smp.ay_g;
+                s_state.az_g = smp.az_g;
+                s_state.gx_dps = smp.gx_dps;
+                s_state.gy_dps = smp.gy_dps;
+                s_state.gz_dps = smp.gz_dps;
+                s_state.imu_temp_c = smp.temp_c;
+                if (g_horiz > s_state.peak_g) s_state.peak_g = g_horiz;
+                s_state.imu_last_us = now;
+                if (now - rate_window_us >= 1000000ULL) {
+                    s_state.imu_hz = rate_count;
+                    rate_count = 0;
+                    rate_window_us = now;
+                }
+                app_state_unlock();
             }
-            app_state_unlock();
         } else if (++err_streak >= 10) {
-            ESP_LOGW(TAG, "ADXL345 I2C lost, dropping to retry mode");
-            adxl345_deinit(&imu);
+            ESP_LOGW(TAG, "ISM330DHCX I2C lost, dropping to retry mode");
+            ism330dhcx_deinit(&imu);
             app_state_lock();
             s_state.imu.state = SUBSYS_ERROR;
             snprintf(s_state.imu.detail, 24, "I2C LOST");
@@ -345,7 +357,7 @@ static void imu_task(void *arg) {
             app_state_unlock();
         }
 
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(2)); /* ~400-500 Hz polling */
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(2)); /* poll ~500 Hz, gated on 416 Hz XLDA/GDA */
     }
 }
 
@@ -1179,7 +1191,7 @@ void app_main(void) {
     };
     spi_bus_initialize(BUS_SPI_HOST, &bus3, SPI_DMA_CH_AUTO);
 
-    /* Init I2C0: ADXL345 */
+    /* Init I2C0: SparkFun Micro ISM330DHCX (Qwiic) */
     i2c_master_bus_handle_t i2c_bus = NULL;
     i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = IMU_I2C_PORT,
@@ -1190,7 +1202,7 @@ void app_main(void) {
         .flags.enable_internal_pullup = true,
     };
     if (i2c_new_master_bus(&i2c_cfg, &i2c_bus) != ESP_OK) {
-        ESP_LOGW(TAG, "I2C0 bus init failed — ADXL345 disabled");
+        ESP_LOGW(TAG, "I2C0 bus init failed — ISM330DHCX disabled");
         i2c_bus = NULL;
     }
 

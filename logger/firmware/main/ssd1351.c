@@ -441,11 +441,11 @@ static void draw_page_drive(const telemetry_snapshot_t *snap, uint64_t now) {
 static void draw_page_gmeter(const telemetry_snapshot_t *snap) {
     if (snap->imu.state != SUBSYS_OK) {
         draw_text(14, 48, "IMU MISSING", COL_RED, COL_BLACK, 1);
-        draw_text(10, 62, "ADXL345 @ 0X53", COL_DIM, COL_BLACK, 1);
-        draw_text(10, 74, "CHECK I2C 4/5", COL_DIM, COL_BLACK, 1);
+        draw_text(6, 62, "ISM330 @ 0X6B/6A", COL_DIM, COL_BLACK, 1);
+        draw_text(10, 74, "CHECK QWIIC 4/5", COL_DIM, COL_BLACK, 1);
         return;
     }
-    const int cx = 64, cy = 58, rad = 36;
+    const int cx = 64, cy = 52, rad = 32;
     draw_circle(cx, cy, rad, COL_SLATE);
     draw_circle(cx, cy, (rad * 2) / 3, COL_DARK);
     fill_rect(cx - rad, cy, rad * 2 + 1, 1, COL_DARK);
@@ -462,8 +462,10 @@ static void draw_page_gmeter(const telemetry_snapshot_t *snap) {
 
     char buf[32];
     snprintf(buf, sizeof(buf), "X%+.2f Y%+.2f Z%+.2f", snap->ax_g, snap->ay_g, snap->az_g);
-    draw_text(2, 99, buf, COL_WHITE, COL_BLACK, 1);
-    snprintf(buf, sizeof(buf), "PEAK:%.2fG  %luHZ", snap->peak_g, (unsigned long)snap->imu_hz);
+    draw_text(2, 90, buf, COL_WHITE, COL_BLACK, 1);
+    snprintf(buf, sizeof(buf), "G%+4.0f %+4.0f %+4.0fD/S", snap->gx_dps, snap->gy_dps, snap->gz_dps);
+    draw_text(2, 99, buf, COL_CYAN, COL_BLACK, 1);
+    snprintf(buf, sizeof(buf), "PK:%.2fG %luHZ %.0fC", snap->peak_g, (unsigned long)snap->imu_hz, snap->imu_temp_c);
     draw_text(2, 108, buf, COL_AMBER, COL_BLACK, 1);
 }
 

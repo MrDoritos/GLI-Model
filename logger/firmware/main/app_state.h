@@ -55,6 +55,8 @@ typedef struct {
     uint8_t  mark;
     uint16_t valid_mask;    /* bitmask of populated CAN fields */
     float ax_g, ay_g, az_g;
+    float gx_dps, gy_dps, gz_dps;
+    float imu_temp_c;
     float rpm;
     float speed_kph;
     float map_kpa;
@@ -123,8 +125,10 @@ typedef struct {
     uint8_t  gps_top_cno[4];
     char     gps_top_lbl[4][8];
 
-    /* Live IMU readings */
+    /* Live IMU readings (ISM330DHCX 6-DoF accel + gyro + die temp) */
     float ax_g, ay_g, az_g;
+    float gx_dps, gy_dps, gz_dps;
+    float imu_temp_c;
     float peak_g;
     uint32_t imu_hz;
     uint64_t imu_last_us;

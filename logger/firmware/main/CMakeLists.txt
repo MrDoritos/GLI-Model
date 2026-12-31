@@ -2,7 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "ssd1351.c"
-        "adxl345.c"
+        "ism330dhcx.c"
         "mcp2515.c"
         "can_twai.c"
         "gps_m10.c"

@@ -13,15 +13,15 @@
 #define LOGGER_FW_VERSION       "1.1-stg2"
 #define LOGGER_PWR_LABEL        "AMS1117 5V"
 
-/* --- I2C0: ADXL345 (3-axis accel, 3.3 V, tie CS=3V3, SDO=GND -> 0x53) --- */
+/* --- I2C0: SparkFun Micro ISM330DHCX (Qwiic, 6-axis accel+gyro, 3.3 V) --- */
 #define IMU_I2C_PORT            I2C_NUM_0
 #define IMU_I2C_SDA_GPIO        4
 #define IMU_I2C_SCL_GPIO        5
 #define IMU_I2C_FREQ_HZ         400000
 #define IMU_INT1_GPIO           6
-#define ADXL345_ADDR_PRIMARY    0x53
-#define ADXL345_ADDR_ALT        0x1D
-#define IMU_SAMPLE_RATE_HZ      400
+#define ISM330_ADDR_PRIMARY     0x6B    /* SparkFun Qwiic default (ADR open) */
+#define ISM330_ADDR_ALT         0x6A    /* ADR jumper closed */
+#define IMU_SAMPLE_RATE_HZ      416
 
 /* --- SPI2 (FSPI): Waveshare 1.5" 128x128 16-bit RGB OLED (SSD1351) --- */
 #define DISP_SPI_HOST           SPI2_HOST
