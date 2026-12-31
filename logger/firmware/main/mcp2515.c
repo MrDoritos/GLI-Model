@@ -1,6 +1,9 @@
+#include "board_config.h"
+
+#if !CAN_USE_TWAI
+
 #include "mcp2515.h"
 #include "app_state.h"
-#include "board_config.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -356,3 +359,5 @@ void mcp2515_deinit(mcp2515_t *can) {
     }
     if (can) can->ready = false;
 }
+
+#endif /* !CAN_USE_TWAI */

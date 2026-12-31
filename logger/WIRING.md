@@ -67,8 +67,8 @@ Chosen specifically to **avoid**:
 | --- | --- | --- |
 | `GPIO1` | **Mark / Page Button** | Wire to `GND` (uses internal pull-up): short press = cycle screen, long/double press = sync mark |
 | `GPIO2` | **Status LED** *(optional)* | `330 Ω` series resistor (or use on-screen indicator) |
-| `GPIO38 / 39` *(if free)* | Reserved for Stage 2 **`u-blox M10` GPS** UART (`TX/RX`) | Keep uncommitted in Stage 1 |
-| `GPIO40 / 41 / 42` | Spare | Available for buzzer (`sync chirp`) or future `TWAI` (`TJA1051T/3`) |
+| `GPIO38 / 39` | Reserved for Stage 2 **`SEQuRE M10-25Q` GPS** `UART1` (`TX/RX`) | Keep uncommitted in Stage 1 (see Section 7) |
+| `GPIO40 / 41 / 42` | Spare (`GPIO42`: optional GPS `PPS`) | `GPIO40/41` available for buzzer or alt `TWAI` (`VP230` / `TJA1051T/3`) |
 
 ---
 
@@ -138,3 +138,74 @@ Car J1962 (pink) ──[ Male Pigtail ]──┬──[ Female Pigtail ]──> 
 
 - **Twist `CAN-H` and `CAN-L` tightly** (`~1 twist per cm`) and keep the stub to the `MCP2515` short (`< 15 cm` from the pass-through splice).
 - Always double-check continuity & pin numbers on the pigtail **wire colors never match standard assumptions**!
+
+---
+
+## 7. Stage 2 Migration Wiring (`TWAI` + `VP230` + `ISM330DHCX` + `SEQuRE M10-25Q`)
+
+When upgrading from Stage 1 to Stage 2, the core display, SD, and button pins stay **identical** — only CAN, IMU, and GPS change:
+
+### Stage 2 Bus Summary (Zero Shared-SPI Contention!)
+| Bus | Device | Pins | Speed / Mode | Change vs. Stage 1 |
+| --- | --- | --- | --- | --- |
+| **`I2C0`** | **`SparkFun Micro ISM330DHCX (Qwiic)`** (`0x6A`/`0x6B`) | `GPIO4 SDA`, `GPIO5 SCL`, `GPIO6 INT1` (opt.) | `400 kHz` (`400–500 Hz` ODR) | Replaces `ADXL345` (`0x53`); **I2C-only**, native `3.3 V`. Can briefly coexist on `I2C0` for bench comparison (`0x6A/6B` vs `0x53`). |
+| **`TWAI`** *(internal CAN)* | **`Diymore SN65HVD230 (VP230)`** (`3.3 V`) | **`GPIO18 TX`**, **`GPIO21 RX`** *(alt: `GPIO40/41` if dual-testing)* | `500 kbps` | **Retires `MCP2515`!** Native `3.3 V` — **no `1 kΩ / 2 kΩ` dividers**. |
+| **`UART1`** | **`SEQuRE M10-25Q`** (`25×25 mm` patch) | **`GPIO38 TX → GPS RX`**, **`GPIO39 RX ← GPS TX`**, `GPIO42 PPS` (opt.) | `115200` baud (`10 Hz` `UBX-NAV-PVT`) | New! Leave `QMC5883L` `SCL/SDA` pads **disconnected** initially. |
+| **`SPI2 (FSPI)`** | **Waveshare 1.5" `SSD1351` OLED** | `GPIO11/12/10/9/8` | `20 MHz` | Unchanged (mounted horizon-level in front cup). |
+| **`SPI3 (HSPI)`** | **`MicroSD` (`32 GB` High-Endurance)** | `GPIO15/16/17/7` | `10 MHz` | **Now completely solo** (no `MCP2515` bus sharing or mux stalls!). |
+| **Controls** | Mark/Page button, Status LED (opt.) | `GPIO1`, `GPIO2` | Active LOW | Unchanged. |
+
+> *Still keeps `GPIO26–37` (Octal Flash/PSRAM), `GPIO0/3/45/46` (strapping), `GPIO19/20` (native USB), and `GPIO43/44` (UART0 console) completely free.*
+
+### Stage 2 Module-Specific Wiring & Gotchas
+
+#### A. `Diymore SN65HVD230 (VP230)` CAN Transceiver (`3.3 V`)
+| ESP32-S3 Pin | `VP230` Pin | Notes |
+| --- | --- | --- |
+| `3V3` | `3.3V` | **Strictly `3.3 V`** (`DC 3.0–3.6 V`) |
+| `GND` | `GND` | Common ground with car OBD-II pin `4/5` |
+| `GPIO18` *(TWAI TX)* | `TX` *(or `CTX`)* | Verify silkscreen (`TX` = driver input from ESP32) |
+| `GPIO21` *(TWAI RX)* | `RX` *(or `CRX`)* | Verify silkscreen (`RX` = receiver output to ESP32) |
+| — | `CANH` / `CANL` | Twisted pair to OBD-II pins **`6` (`CAN-H`)** and **`14` (`CAN-L`)** |
+
+- **`120R` yellow jumper:** **`ON`** on bench `MED9.1`, **`OFF`** in the Mk5 GLI (`J533` already terminated). *Multimeter check before first plug-in:* verify removing the jumper reads **open circuit** across `CANH`/`CANL` (some cheap boards bypass the jumper).
+- **Why not `GODIYMODULES TJA1051T` (non-`/3`)?** That purple module lacks a `VIO` pin, so `CRX` outputs **`5 V`** (needs `1 kΩ / 2 kΩ` divider + tying `S → GND` + SMD `120 Ω` check). Stick with native `3.3 V` `VP230` (or a true `TJA1051T/3` with `VIO = 3.3 V`).
+- **Bench QA:** Budget `VP230` 4-packs occasionally ship a flaky clone — verify clean `500 kbps` RX/TX on the bench `MED9.1` first.
+
+#### B. `SparkFun Micro ISM330DHCX (Qwiic)` (`6-axis IMU`, `3.3 V`)
+| ESP32-S3 Pin | Qwiic Wire / Pad | Notes |
+| --- | --- | --- |
+| `3V3` | Red (`3.3V`) | `1.71–3.6 V` — strictly `3.3 V` |
+| `GND` | Black (`GND`) | Common ground |
+| `GPIO4` | Blue (`SDA`) | `I2C0` @ `400 kHz` (14-byte burst ≈ `0.4 ms` → supports `400–500 Hz`) |
+| `GPIO5` | Yellow (`SCL`) | `I2C0` @ `400 kHz` |
+| `GPIO6` *(opt.)* | `INT1` solder pad | Recommended for low-jitter DRDY |
+
+- **Mechanical lock (single mounting hole!):** The Micro board has only **1 screw hole** — seat it squarely inside a **tight keyed pocket on the dead-level center peanut bridge** (hard-mounted, no foam under the IMU) so it cannot pivot under braking/cornering G-loads.
+- **Note:** This board is **`I2C`-only** (no SPI pins). Keep wire runs short (`< 10 cm`) to minimize noise.
+
+#### C. `SEQuRE M10-25Q` (`10 Hz` GNSS, integrated `25×25 mm` patch)
+| ESP32-S3 Pin | `M10-25Q` Pad / JST | Notes |
+| --- | --- | --- |
+| `5V` *(verify board spec)* | `V` (`3.3–5.5 V`*) | Regulated `5 V` from USB/buck (**never raw `12 V`!**) |
+| `GND` | `G` (`GND`) | Common ground |
+| `GPIO38` *(UART1 TX)* | `RX` (`R`) | Cross-wired! Sends `UBX-CFG-VALSET` at boot |
+| `GPIO39` *(UART1 RX)* | `TX` (`T`) | Cross-wired! Receives `10 Hz` `UBX-NAV-PVT` |
+| `GPIO42` *(opt.)* | `PPS` pad | Optional future sub-ms clock disciplining |
+| *Leave open* | `SCL` / `SDA` (`QMC5883L`) | Skip compass initially — cabin steel/heater/steering distort heading |
+
+*\*Confirm the listing/silkscreen voltage range (`3.3–5.5 V` typical; onboard LDO feeds the M10). If a `3.3 V`-only header is marked, feed strictly from `3V3`.*
+- **Mounting:** Place **ceramic patch UP** at the front windshield corner / dash (in **PETG/ASA/ABS**, never PLA) and run **4 thin wires (`V, G, TX, RX`)** down to the cupholder pod.
+- **Boot config in firmware:** Send `UBX-CFG-VALSET` to lock **`Automotive` dynamic model**, **`10 Hz` (`100 ms`)**, **`115200` baud**, binary **`UBX-NAV-PVT`**, `GPS + GAL + BDS + GLO + SBAS` (`QZSS` off), and **`CFG-ANA-ENABLE=1`**.
+- **Verified hardware notes (`MON-VER`):** Reports **`SW='ROM SPG 5.10 (7b202e)'`**, **`HW='000A0000'`**, **`PROTVER=34.10`** (`GPS;GLO;GAL;BDS;SBAS;QZSS`). Verified **`3D FIX` (`6–7` sats used / `13–17` tracked, `hAcc = 1.1 m`, `10 Hz`, UTC `v=0x07`)**.
+- **Quirk (do not rely on `MGA-DBD` / `MON-RF`):** This module returns generic `UBX-ACK-ACK` on `0x01/0x35`, `0x0A/0x38` (`MON-RF`), and `0x13/0x80` (`MGA-DBD`), with **`0` data frames** returned for `MON-RF` and `MGA-DBD`. `UBX-MGA-DBD` NVS caching was intentionally removed; BBR preserves hot-start lock across brief reboots (`< 2 s` lock verified).
+
+### Stage 2 Hardwired Automotive Power (`OBD-II Pin 16`, Optional Permanent Install)
+```text
+OBD-II Pin 16 (+12 V) ──[ 2 A Fuse ]──[ SS34 Schottky ]──┬──[ 9–36 V -> 5 V Buck ]──> ESP32 5V (and M10-25Q if 5 V-rated)
+                                                         │
+                                                    [ SMBJ18A TVS ]
+                                                         │
+                                                        GND (OBD-II Pin 4/5)
+```
+- **Never** connect OBD-II `+12 V` directly to `AMS1117` or `TLV1117LV` (`5.5 V` max!). Keep Stage 1/early Stage 2 on a **`5 V` USB car adapter** until the fuse + Schottky + TVS + buck stage is assembled.

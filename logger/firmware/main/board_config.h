@@ -10,7 +10,7 @@
  * and GPIO19/20 (native USB) unused!
  * ============================================================================ */
 
-#define LOGGER_FW_VERSION       "1.0-stg1"
+#define LOGGER_FW_VERSION       "1.1-stg2"
 #define LOGGER_PWR_LABEL        "AMS1117 5V"
 
 /* --- I2C0: ADXL345 (3-axis accel, 3.3 V, tie CS=3V3, SDO=GND -> 0x53) --- */
@@ -33,8 +33,13 @@
 #define DISP_SPI_CLOCK_HZ       20000000
 #define DISP_REFRESH_HZ         18
 
-/* --- SPI3 (HSPI): MCP2515 (8 MHz crystal, 500 kbps) + MicroSD breakout --- */
-/* NOTE: MCP2515 NOT yet 3.3V-modded — use 1k/2k voltage dividers on SO & INT! */
+/* --- CAN Backend: 1 = ESP32-S3 internal TWAI + SN65HVD230 (VP230, 3.3 V)
+ *                  0 = Legacy MCP2515 on SPI3 (8 MHz crystal, 1k/2k dividers) --- */
+#define CAN_USE_TWAI            1
+#define CAN_TWAI_TX_GPIO        18      /* -> VP230 TX/CTX */
+#define CAN_TWAI_RX_GPIO        21      /* <- VP230 RX/CRX */
+
+/* --- SPI3 (HSPI): MicroSD breakout (+ MCP2515 only when CAN_USE_TWAI=0) --- */
 #define BUS_SPI_HOST            SPI3_HOST
 #define BUS_MOSI_GPIO           15
 #define BUS_MISO_GPIO           16
@@ -76,6 +81,15 @@
 
 /* --- Retry Interval for Missing / Disconnected Components --- */
 #define SUBSYS_RETRY_MS         3000
+
+/* --- UART1: SEQuRE M10-25Q (u-blox M10, 10 Hz UBX-NAV-PVT, Automotive mode) --- */
+#define GPS_ENABLED             1
+#define GPS_UART_PORT           UART_NUM_1
+#define GPS_TX_GPIO             38      /* -> M10 RX */
+#define GPS_RX_GPIO             39      /* <- M10 TX */
+#define GPS_PPS_GPIO            42      /* optional PPS input */
+#define GPS_BAUD                115200
+#define GPS_RATE_HZ             10
 
 /* --- Wi-Fi SoftAP & Phone Web UI (192.168.4.1) --- */
 #define WIFI_AP_ENABLED         1

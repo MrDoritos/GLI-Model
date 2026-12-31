@@ -13,6 +13,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mcp2515.h"
+#include "gps_m10.h"
 #include "tp20_kwp.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -490,7 +491,8 @@ static void can_task(void *arg) {
                 } else {
                     app_state_lock();
                     s_state.can.state = SUBSYS_MISSING;
-                    snprintf(s_state.can.detail, 24, "NO MCP2515");
+                    snprintf(s_state.can.detail, 24,
+                             CAN_USE_TWAI ? "TWAI ERR" : "NO MCP2515");
                     s_state.can_hz = 0;
                     app_state_unlock();
                 }
@@ -511,7 +513,7 @@ static void can_task(void *arg) {
                     app_state_lock();
                     s_state.tp20_turbo = tp20.turbo_active;
                     s_state.can.state = SUBSYS_OK;
-                    snprintf(s_state.can.detail, 24, tp20.turbo_active ? "TP20 TURBO" : "TP20 8MHZ");
+                    snprintf(s_state.can.detail, 24, tp20.turbo_active ? "TP20 TURBO" : (CAN_USE_TWAI ? "TP20 TWAI" : "TP20 8MHZ"));
                     app_state_unlock();
                 } else {
                     app_state_lock();
@@ -1022,7 +1024,7 @@ static void button_task(void *arg) {
             app_trigger_sync_mark();
         } else if (!down && prev_down && !long_fired && (now - down_us) >= 30000ULL) {
             app_state_lock();
-            s_state.page = (uint8_t)((s_state.page + 1) % 4);
+            s_state.page = (uint8_t)((s_state.page + 1) % 5);
             app_state_unlock();
         }
         prev_down = down;
@@ -1036,8 +1038,13 @@ void app_main(void) {
     s_tp20_txn_mux = xSemaphoreCreateMutex();
     memset(&s_state, 0, sizeof(s_state));
     s_state.boot_us = esp_timer_get_time();
+#if GPS_ENABLED
+    s_state.gps.state = SUBSYS_INIT;
+    snprintf(s_state.gps.detail, 24, "PROBE UART1");
+#else
     s_state.gps.state = SUBSYS_STAGE1_NONE;
     snprintf(s_state.gps.detail, 24, "NONE (STG1)");
+#endif
     s_state.disp.state = SUBSYS_INIT;
     s_state.imu.state  = SUBSYS_INIT;
     s_state.can.state  = SUBSYS_INIT;
@@ -1120,12 +1127,18 @@ void app_main(void) {
 
     /* Drive all SPI CS lines HIGH BEFORE initializing shared buses */
     gpio_config_t cs_io = {
-        .pin_bit_mask = (1ULL << DISP_CS_GPIO) | (1ULL << CAN_CS_GPIO) | (1ULL << SD_CS_GPIO),
+        .pin_bit_mask = (1ULL << DISP_CS_GPIO) | (1ULL << SD_CS_GPIO)
+#if !CAN_USE_TWAI
+            | (1ULL << CAN_CS_GPIO)
+#endif
+        ,
         .mode = GPIO_MODE_OUTPUT,
     };
     gpio_config(&cs_io);
     gpio_set_level(DISP_CS_GPIO, 1);
+#if !CAN_USE_TWAI
     gpio_set_level(CAN_CS_GPIO, 1);
+#endif
     gpio_set_level(SD_CS_GPIO, 1);
 
     /* Configure BTN_MARK_GPIO once before spawning tasks */
@@ -1181,7 +1194,10 @@ void app_main(void) {
         i2c_bus = NULL;
     }
 
-    ESP_LOGI(TAG, "Mk5 GLI Logger %s booted (" LOGGER_PWR_LABEL ", MCP2515 8MHz, SSD1351)", LOGGER_FW_VERSION);
+    ESP_LOGI(TAG, "Mk5 GLI Logger %s booted (" LOGGER_PWR_LABEL ", %s, %s, SSD1351)",
+             LOGGER_FW_VERSION,
+             CAN_USE_TWAI ? "TWAI VP230" : "MCP2515 8MHz",
+             GPS_ENABLED ? "M10-25Q 10Hz" : "NO GPS");
 
     /* Start Wi-Fi SoftAP (GLI-Logger / 192.168.4.1) & embedded mobile web UI */
     web_ui_start();
@@ -1191,6 +1207,9 @@ void app_main(void) {
     /* Core 1: real-time acquisition (8192 stack gives FATFS headroom for on-demand SCAN_01.CSV) */
     xTaskCreatePinnedToCore(imu_task, "imu_task", 4096, i2c_bus, 6, NULL, 1);
     xTaskCreatePinnedToCore(can_task, "can_task", 8192, NULL,    5, NULL, 1);
+#if GPS_ENABLED
+    xTaskCreatePinnedToCore(gps_m10_task, "gps_task", 6144, NULL, 4, NULL, 1);
+#endif
     xTaskCreatePinnedToCore(button_task, "btn_task", 2048, NULL, 4, NULL, 1);
 
     /* Core 0: SD flush & 128x128 OLED rendering */

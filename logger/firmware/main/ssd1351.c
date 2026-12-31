@@ -487,12 +487,73 @@ static void draw_page_diag(const telemetry_snapshot_t *snap, uint64_t now) {
     snprintf(buf, sizeof(buf), "    %s", snap->sd.detail);
     draw_text(2, 74, buf, COL_DIM, COL_BLACK, 1);
 
-    snprintf(buf, sizeof(buf), "GPS:NONE (STG1)");
-    draw_text(2, 86, buf, COL_SLATE, COL_BLACK, 1);
+    snprintf(buf, sizeof(buf), "GPS:%-4s %s", state_short(snap->gps.state), snap->gps.detail);
+    draw_text(2, 86, buf, state_color(snap->gps.state), COL_BLACK, 1);
     snprintf(buf, sizeof(buf), "DRP:%lu %s", (unsigned long)snap->ring_drops, snap->psram_active ? "PSRAM" : "SRAM");
     draw_text(2, 96, buf, snap->ring_drops > 0 ? COL_RED : COL_DIM, COL_BLACK, 1);
     snprintf(buf, sizeof(buf), "UP %02lu:%02lu:%02lu MK:%lu", (unsigned long)hh, (unsigned long)mm, (unsigned long)ss, (unsigned long)snap->mark_count);
     draw_text(2, 106, buf, COL_WHITE, COL_BLACK, 1);
+}
+
+static void draw_page_gps(const telemetry_snapshot_t *snap, uint64_t now) {
+    char buf[36];
+    bool uart_ok = (snap->gps_rx_bps > 0) || (snap->gps_last_us > 0 && (now - snap->gps_last_us) < 2500000ULL);
+    bool has_fix = (snap->gps_fix_type >= 2) && (now - snap->gps_last_us < 2000000ULL);
+    bool has_time = (snap->gps_utc_year >= 2024);
+    bool time_locked = (snap->gps_utc_valid & 0x02) != 0;
+
+    /* Header: fix state + PVT Hz + baud */
+    const char *fix_lbl = !uart_ok ? "NO UART" : (snap->gps_fix_type >= 3 ? "3D FIX" : (snap->gps_fix_type == 2 ? "2D FIX" : "NO FIX"));
+    uint16_t fix_col = !uart_ok ? COL_RED : (snap->gps_fix_type >= 3 ? COL_GREEN : (snap->gps_fix_type == 2 ? COL_AMBER : COL_ORANGE));
+    snprintf(buf, sizeof(buf), "%-7s %2luHZ %luk", fix_lbl, (unsigned long)snap->gps_hz, (unsigned long)(snap->gps_baud / 1000));
+    draw_text(2, 17, buf, fix_col, COL_BLACK, 1);
+
+    /* UTC Time (large!) once received */
+    if (has_time) {
+        snprintf(buf, sizeof(buf), "%02u:%02u:%02u", snap->gps_utc_hr, snap->gps_utc_min, snap->gps_utc_sec);
+        draw_text(2, 29, buf, time_locked ? COL_GREEN : COL_CYAN, COL_BLACK, 2);
+        draw_text(101, 29, "UTC", time_locked ? COL_GREEN : COL_DIM, COL_BLACK, 1);
+        draw_text(101, 38, time_locked ? "LOCK" : "CLK", time_locked ? COL_GREEN : COL_DIM, COL_BLACK, 1);
+        snprintf(buf, sizeof(buf), "%04u-%02u-%02u", snap->gps_utc_year, snap->gps_utc_mon, snap->gps_utc_day);
+        draw_text(2, 46, buf, COL_DIM, COL_BLACK, 1);
+    } else {
+        draw_text(2, 29, "--:--:--", COL_SLATE, COL_BLACK, 2);
+        draw_text(2, 46, "WAIT GPS TIME", COL_DIM, COL_BLACK, 1);
+    }
+
+    /* Satellite counts by constellation */
+    snprintf(buf, sizeof(buf), "G:%u E:%u C:%u R:%u U:%u",
+             snap->gps_sat_gps, snap->gps_sat_gal, snap->gps_sat_bds, snap->gps_sat_glo, snap->gps_sat_used);
+    draw_text(2, 57, buf, COL_WHITE, COL_BLACK, 1);
+
+    /* Top 4 C/N0 signal bars (0..45 dB-Hz, tick at 28 dB-Hz lock threshold) */
+    const int bx = 42, bw = 82, thr_x = bx + (28 * bw) / 45;
+    for (int k = 0; k < 4; k++) {
+        int y = 68 + k * 9;
+        uint8_t cno = snap->gps_top_cno[k];
+        const char *lbl = snap->gps_top_lbl[k][0] ? snap->gps_top_lbl[k] : "---";
+        snprintf(buf, sizeof(buf), "%-3s%2u", lbl, cno);
+        draw_text(2, y, buf, cno > 0 ? COL_WHITE : COL_SLATE, COL_BLACK, 1);
+
+        fill_rect(bx, y + 1, bw, 5, COL_DARK);
+        int fill = (cno * bw) / 45;
+        if (fill > bw) fill = bw;
+        if (fill > 0) {
+            uint16_t bc = cno >= 28 ? COL_GREEN : (cno >= 20 ? COL_AMBER : COL_RED);
+            fill_rect(bx, y + 1, fill, 5, bc);
+        }
+        /* Vertical tick marking ~28 dB-Hz lock threshold */
+        fill_rect(thr_x, y, 1, 7, COL_WHITE);
+    }
+
+    /* Bottom live metric line */
+    if (has_fix) {
+        snprintf(buf, sizeof(buf), "SPD:%4.1fK  H:%.1fM", snap->gps_speed_kph, snap->gps_hacc_m);
+        draw_text(2, 105, buf, COL_GREEN, COL_BLACK, 1);
+    } else {
+        snprintf(buf, sizeof(buf), "RX:%luB/S  T:%u", (unsigned long)snap->gps_rx_bps, snap->gps_sat_total);
+        draw_text(2, 105, buf, COL_DIM, COL_BLACK, 1);
+    }
 }
 
 static void flush_fb(void) {
@@ -521,7 +582,8 @@ void ssd1351_render_telemetry(const telemetry_snapshot_t *snap) {
     if (snap->page == 0)      draw_page_blocks(snap, now);
     else if (snap->page == 1) draw_page_drive(snap, now);
     else if (snap->page == 2) draw_page_gmeter(snap);
-    else                      draw_page_diag(snap, now);
+    else if (snap->page == 3) draw_page_diag(snap, now);
+    else                      draw_page_gps(snap, now);
     draw_missing_banner(snap);
     flush_fb();
 }

@@ -44,6 +44,7 @@ typedef enum {
     REC_MARK = 3,
     REC_TP20 = 4,
     REC_KWP  = 5,
+    REC_GPS  = 6,
 } log_rec_type_t;
 
 /* Compact fixed-size record stored in PSRAM lock-free-style spinlock ring buffer */
@@ -68,6 +69,9 @@ typedef struct {
     uint8_t  can_dlc;       /* DLC for REC_TP20 / cell count for REC_KWP */
     uint8_t  can_data[8];   /* raw bytes for REC_TP20 / cell types[0..3] for REC_KWP */
     float    kwp_vals[4];   /* decoded values for REC_KWP */
+    double   gps_lat_deg;   /* populated for REC_GPS */
+    double   gps_lon_deg;   /* populated for REC_GPS */
+    uint32_t gps_ms;        /* iTOW ms for REC_GPS */
 } log_record_t;
 
 #define CAN_BIT_RPM      (1u << 0)
@@ -88,6 +92,36 @@ typedef struct {
     subsys_status_t can;
     subsys_status_t sd;
     subsys_status_t gps;
+
+    /* Live GPS readings (SEQuRE M10-25Q, 10 Hz UBX-NAV-PVT + NAV-SAT) */
+    uint8_t  gps_fix_type;
+    uint8_t  gps_sats;
+    uint32_t gps_hz;
+    uint64_t gps_last_us;
+    double   gps_lat_deg;
+    double   gps_lon_deg;
+    float    gps_alt_m;
+    float    gps_speed_kph;
+    float    gps_heading_deg;
+    float    gps_hacc_m;
+    uint32_t gps_itow_ms;
+    uint16_t gps_utc_year;
+    uint8_t  gps_utc_mon;
+    uint8_t  gps_utc_day;
+    uint8_t  gps_utc_hr;
+    uint8_t  gps_utc_min;
+    uint8_t  gps_utc_sec;
+    uint8_t  gps_utc_valid;
+    uint32_t gps_rx_bps;
+    uint32_t gps_baud;
+    uint8_t  gps_sat_total;
+    uint8_t  gps_sat_used;
+    uint8_t  gps_sat_gps;
+    uint8_t  gps_sat_gal;
+    uint8_t  gps_sat_bds;
+    uint8_t  gps_sat_glo;
+    uint8_t  gps_top_cno[4];
+    char     gps_top_lbl[4][8];
 
     /* Live IMU readings */
     float ax_g, ay_g, az_g;

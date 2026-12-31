@@ -4,6 +4,8 @@ idf_component_register(
         "ssd1351.c"
         "adxl345.c"
         "mcp2515.c"
+        "can_twai.c"
+        "gps_m10.c"
         "tp20_kwp.c"
         "kwp_catalog.c"
         "dtc_lookup.c"
@@ -14,6 +16,8 @@ idf_component_register(
         esp_driver_i2c
         esp_driver_spi
         esp_driver_gpio
+        esp_driver_uart
+        driver
         esp_driver_sdspi
         esp_timer
         esp_psram

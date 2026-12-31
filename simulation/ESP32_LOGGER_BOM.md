@@ -12,11 +12,11 @@ Related guides: [`DATA_COLLECTION.md`](DATA_COLLECTION.md) · [`UNCERTAINTY_REPO
 | Qty | Category | Recommended Part | Est. Cost | Notes / Why This Part |
 | :---: | --- | --- | ---: | --- |
 | 1 | **MCU** | **ESP32-S3-DevKitC-1 (N16R8)** (`16 MB` Flash / `8 MB` PSRAM, dual USB-C) | `$12–$16` | Built-in **TWAI** (CAN 2.0B controller), dual-core `240 MHz`, PSRAM ring buffer prevents SD write stalls, Wi-Fi/BLE for wireless log pulls. |
-| 1 | **CAN Transceiver** | **`TJA1051T/3`** breakout (fallback: `SN65HVD230`) | `$4–$8` | Native `3.3 V` logic & strong automotive ESD protection. |
-| 1 | **Bus Termination** | **SPDT / SPST toggle switch or pin jumper + `120 Ω` (`1/4 W`) resistor** | `$2–$4` | **CRITICAL:** **`ON`** on workbench `MED9.1`, **`OFF`** in the car (`J533` / Mk5 bus already terminated). |
-| 1 | **IMU (`200–400 Hz`)** | **`ISM330DHCX`** SPI breakout (Adafruit or SparkFun) | `$20–$25` | Industrial low-noise/low-drift 6-axis (`±16 g` / `±4000 dps`). Avoid cheap `MPU-6050` clones for roll/pitch gradient & damper ring-down fitting. |
-| 1 | **GPS (`10 Hz`)** | **`u-blox M10`** (`SAM-M10Q` or `NEO-M9N`) UART module | `$18–$28` | True `10 Hz` velocity/heading (removes the `0.52 s` lag from 1 Hz GPS). |
-| 1 | **GPS Antenna** | **External active GNSS patch/puck antenna w/ `SMA` / `U.FL` coax (`2–3 m`)** | `$8–$12` | Lets the antenna sit at the windshield corner / roof while the logger stays bolted low. |
+| 1 | **CAN Transceiver** | **`Diymore SN65HVD230 (VP230)`** 4-pack *(selected; alt: `TJA1051T/3` w/ `VIO`)* | `$8–$12` | Native `3.3 V` straight to ESP32-S3 **TWAI** + yellow `120R` jumper (`ON` bench, `OFF` car — verify open w/ multimeter). Avoid non-`/3` `TJA1051T` (`5 V` `CRX` trap). |
+| 1 | **Bus Termination** | **Onboard `120R` jumper** *(or SPST toggle + `120 Ω` resistor)* | `$0–$4` | **CRITICAL:** **`ON`** on workbench `MED9.1`, **`OFF`** in the car (`J533` / Mk5 bus already terminated). |
+| 1 | **IMU (`400–500 Hz`)** | **`SparkFun Micro ISM330DHCX (Qwiic)`** *(selected — `I2C0` @ `400 kHz`)* | `~$28` | Genuine low-noise/low-drift 6-axis (`±16 g` / `±4000 dps`). `I2C`-only + **1 screw hole** — add a **Qwiic-to-jumper cable** and seat in a keyed pocket on the **dead-level center peanut bridge**. *(Alt if in stock: Adafruit `#4502` or SparkFun `SEN-19764` for SPI + 2–4 holes.)* |
+| 1 | **GPS (`10 Hz`)** | **`SEQuRE M10-25Q`** (`25×25 mm` integrated patch + `PPS`) | `$15–$22` | Verified **`3D FIX` `hAcc = 1.1 m` @ `10 Hz`** (`ROM SPG 5.10 (7b202e)` / `HW 000A0000` / `PROTVER 34.10`). Leave `QMC5883L` disconnected initially; `UBX-MGA-DBD` / `MON-RF` return `0` frames on this board. |
+| 1 | **GPS Housing / Cable** | **Small `PETG/ASA/ABS` windshield-corner pod + 4-wire run** | `$2–$5` | Integrated patch (no `SMA`/`U.FL` coax) — mount ceramic-side up at windshield corner, run `V/G/TX/RX` down to cupholder pod. |
 | 1 | **SD Breakout** | **`3.3 V` MicroSD SPI breakout** (no `5 V`-only level shifter trap) | `$3–$6` | Shares SPI bus with IMU using a separate CS pin. |
 | 1 | **SD Card** | **`32 GB` High-Endurance MicroSD** (SanDisk Max Endurance or Samsung PRO Endurance) | `$9–$12` | Rated for cabin heat extremes and continuous write cycles. |
 | 1 | **Buck Converter** | **`9–36 V → 5 V` automotive buck** (Pololu `D24V10F5` or equivalent) | `$8–$12` | Handles starter cranking dips and alternator voltage (`14.4 V` nominal) cleanly. |
@@ -34,13 +34,13 @@ Related guides: [`DATA_COLLECTION.md`](DATA_COLLECTION.md) · [`UNCERTAINTY_REPO
 
 ## 2. Mk5 GLI Mounting Plan
 
-1. **Main Logger Box + `ISM330DHCX` IMU**
-   - **Best location:** Flat metal floor of the **center console / transmission tunnel** near the shifter/armrest crossmember (closest to CG `~60/40`, `h ≈ 0.50 m`).
+1. **Main Logger Pod + `SparkFun Micro ISM330DHCX` IMU**
+   - **Active cupholder mount:** Rigid closed-ring **ABS** insert (`logger/cad/`) resting strictly on the tapered Mk5 GLI twin cupholder sidewalls (poured silicone strips in outer pockets, zero bottoming out). Hard-mount the `ISM330DHCX` **dead-level in a keyed pocket on the central peanut bridge** (prevents pivoting around its single screw hole); keep the **rear cup free** and mount the **OLED flat/horizon-level** over the front cup.
    - **Hidden alternative:** Bolted flat **under the passenger or driver seat** to the steel seat-rail crossmember/floorpan. Record `(Δx, Δy, Δz)` offset from CG in `session_notes.txt` for software lever-arm correction.
-   - **Mounting:** Rigidly bolted or heavy-duty `3M VHB` on bare structural metal/floor — **avoid** glovebox lids, dash plastic, foam padding, seat pockets, or suction cups.
+   - **Mounting:** Rigid ABS bracket or heavy-duty `3M VHB` on bare structural metal/floor — **avoid** glovebox lids, dash plastic, foam padding, seat pockets, or suction cups.
    - **Orientation:** Align IMU `+X / +Y / +Z` square with car forward / left / up (keep the `15 s` level stationary startup window to remove residual tilt).
-2. **GPS Antenna**
-   - Far **base corner of the windshield/dash** (at A-pillar), or magnetic roof mount on closed-pad test days. Route coax down A-pillar trim to the tunnel box.
+2. **`SEQuRE M10-25Q` GPS Puck**
+   - Mount **ceramic patch UP** at the far **base corner of the windshield/dash** (at A-pillar, in a **PETG/ASA/ABS** clip/housing — never PLA). Run **4 thin wires (`V, G, TX, RX`)** down A-pillar trim to the cupholder pod.
 3. **OBD-II Cable**
    - Plugs into the **pink J1962 port** above the driver's left dead pedal. Zip-tie high behind the lower knee bolster well clear of clutch/brake pedal travel.
 4. **Mark Button & Status LED**
@@ -50,7 +50,7 @@ Related guides: [`DATA_COLLECTION.md`](DATA_COLLECTION.md) · [`UNCERTAINTY_REPO
 
 ## 3. Phased Bring-Up Checklist
 
-- [ ] **Phase A — Desk Sensor Bring-Up (USB power):** Confirm `ISM330DHCX` at `200–400 Hz` (SPI), `u-blox M10` at `10 Hz` (UART), MicroSD writes via Core 1 → **PSRAM ring buffer** → Core 0 flush with one shared `esp_timer_get_time()` microsecond clock.
+- [ ] **Phase A — Desk Sensor Bring-Up (USB power):** Confirm `ISM330DHCX` at `400–500 Hz` (`I2C0` @ `400 kHz`), `SEQuRE M10-25Q` at `10 Hz` (`UART1`, `Automotive` mode, `UBX-NAV-PVT`, `115200` baud), MicroSD solo on `SPI3` via Core 1 → **PSRAM ring buffer** → Core 0 flush with one shared `esp_timer_get_time()` microsecond clock.
 - [ ] **Phase B — Workbench `MED9.1` ECU (`120 Ω` switch = `ON`):**
   - [ ] Start in `TWAI_MODE_LISTEN_ONLY` at `500 kbps` and confirm zero bus errors.
   - [ ] Poll standard OBD-II (`ISO 15765-4`, `0x7DF`/`0x7E0` → `0x7E8`): RPM, Speed, MAF, Throttle, MAP, Timing, IAT, Pedal.

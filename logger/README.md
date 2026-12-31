@@ -25,9 +25,9 @@ Related project docs:
 | --- | --- | --- | --- |
 | **MCU** | **ESP32-S3-WROOM-1-N16R8** (`16 MB` Flash / `8 MB` Octal PSRAM) | Same | None |
 | **Firmware SDK** | **ESP-IDF 6.0** (CMake, native `driver/i2c_master.h` + `spi_master.h`) | Same | None |
-| **CAN Interface** | **MCP2515** (`8 MHz` crystal, tested on diagnostic CAN) | Optional internal **TWAI** + `TJA1051T/3` | Swap `can_bus` backend |
-| **IMU** | **ADXL345** (3-axis accel only, I2C `400 Hz`) | **`ISM330DHCX`** (6-axis low-noise SPI IMU) | Swap `imu_sensor` driver |
-| **GPS** | *None yet* — time-synced to **Viofo A329S `freeGPS`** | **`u-blox M10`** (`10 Hz` UART + external antenna) | Enable `gps_task` & append cols |
+| **CAN Interface** | **MCP2515** (`8 MHz` crystal, tested on diagnostic CAN) | Internal **TWAI** + **`Diymore SN65HVD230 (VP230)`** (`3.3 V`) | Swap `can_bus` backend (frees `SPI3` for SD!) |
+| **IMU** | **ADXL345** (3-axis accel only, I2C `400 Hz`) | **`SparkFun Micro ISM330DHCX (Qwiic)`** (`I2C0` `400–500 Hz`, 6-axis) | Swap `imu_sensor` driver (`0x6A`/`0x6B`) |
+| **GPS** | *None yet* — time-synced to **Viofo A329S `freeGPS`** | **`SEQuRE M10-25Q`** (`10 Hz` `UART1`, `25×25 mm` patch, skip `QMC5883L`) | Enable `gps_task` & append cols |
 | **Display** | **Waveshare 1.5" 128×128 16-bit RGB OLED (`SSD1351`)** | Same (or dim/sleep in drive mode) | Keep as-is |
 | **Storage** | **SD card SPI breakout** | Same + High-Endurance `32 GB` card | Keep as-is |
 | **OBD-II Harness** | **Male + female J1962 pigtails** (pass-through!) | Same + inline `2 A` fuse + automotive buck | Keep as-is |
@@ -75,7 +75,9 @@ logger/
 ### Phase 2 — Workbench `MED9.1` CAN Integration (`120 Ω = ON`)
 - [x] Re-verify `MCP2515` receive at `500 kbps` (`8 MHz` crystal, `CNF=00 91 01`, `75%` sample point, `LOOPBACK PASS`) + clean `MED9.1` frames (`0x280`, `0x288`, `0x284`, `0x380`, `0x480`, `0x488`, `0x580`, `0x588`).
 - [x] **Native `VW TP 2.0 + Turbo Mode` poller verified live on `MED9.1` (`3C0 907 115 S`)** — **`33 Hz` total (`11 Hz/group` across `002`, `115`, `118`)**, `500 Hz` IMU, `DRP=0`, `E=00` (exact match to VCDS!).
-- [x] Render live telemetry + `CAN` / `SD` health badges on the `128×128` RGB display (4-page `SSD1351` UI: **Blocks** default, **Drive**, **G-Meter**, **Diagnostics**).
+- [x] **Internal `TWAI` + `Diymore SN65HVD230 (VP230)` verified live on `MED9.1` (`3C0 907 115 S`)** — **`30–31 Hz` TP 2.0 Turbo w/ SD (`34 Hz` solo), `E=00`**, `SPI3` now dedicated solely to MicroSD.
+- [x] **`SEQuRE M10-25Q` `10 Hz` GPS verified live** — `UBX-MON-VER`: `ROM SPG 5.10 (7b202e)` / `HW 000A0000` / `PROTVER 34.10`; **`3D FIX` (`6–7` used / `13–17` tracked, `hAcc = 1.1 m`, `10 Hz`, UTC `v=0x07`)** + **OLED Page 4 GPS Debug Screen**. *(Note: `UBX-MGA-DBD` and `UBX-MON-RF` return `0` data frames on this module — removed `MGA-DBD` polling.)*
+- [x] Render live telemetry + `CAN` / `SD` health badges on the `128×128` RGB display (**5-page** `SSD1351` UI: **Blocks** default, **Drive**, **G-Meter**, **Diag**, **GPS Debug**).
 - [x] **Wi-Fi SoftAP phone web UI** (`GLI-Logger` / `mk5gli20t` → `http://192.168.4.1`): Core+Carousel selector, 135-group KWP catalog with presets/export/import, DTC read/clear/save/CSV export.
 - [x] Passively sniff VCDS reading `01-Engine` blocks (`002`, `115`, `118`) + **Turbo Mode** (`83 03 ...` → `2.0×` faster polling!) — full blueprint saved to [`TP20_MED91.md`](TP20_MED91.md).
 

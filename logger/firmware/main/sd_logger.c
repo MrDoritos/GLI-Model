@@ -112,6 +112,12 @@ static size_t format_record(const log_record_t *r, char *buf, size_t cap) {
             r->can_data[0], r->can_data[1], r->can_data[2], r->can_data[3],
             r->can_data[4], r->can_data[5], r->can_data[6], r->can_data[7]);
     }
+    if (r->type == REC_GPS) {
+        return (size_t)snprintf(buf, cap,
+            "%llu,%lu,GPS,,,,,%.1f,,,,,,,,,,0,%.7f,%.7f,%lu\n",
+            (unsigned long long)r->t_us, (unsigned long)r->seq,
+            r->speed_kph, r->gps_lat_deg, r->gps_lon_deg, (unsigned long)r->gps_ms);
+    }
     if (r->type == REC_KWP) {
         uint8_t mask = (uint8_t)((r->can_dlc >> 4) & 0x0F);
         if (mask == 0) mask = 0x0F;
@@ -174,8 +180,18 @@ void sd_logger_task(void *arg) {
                     if (fp) {
                         const char *hdr =
                             "# schema=gli_logger_v1,fw=" LOGGER_FW_VERSION
-                            ",imu=ADXL345_400Hz_16g,can=MCP2515_8MHz_500k"
-                            ",mount=cupholder,gps=none\n"
+                            ",imu=ADXL345_400Hz_16g"
+#if CAN_USE_TWAI
+                            ",can=TWAI_VP230_500k"
+#else
+                            ",can=MCP2515_8MHz_500k"
+#endif
+                            ",mount=cupholder"
+#if GPS_ENABLED
+                            ",gps=M10_25Q_10Hz\n"
+#else
+                            ",gps=none\n"
+#endif
                             "t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,"
                             "thr_pct,pedal_pct,iat_c,timing_deg,coolant_c,ecu_v,mark,"
                             "lat_deg,lon_deg,gps_ms\n";
