@@ -1,10 +1,50 @@
-# Stage 1 Wiring, Pinout & Electrical Safety Guide
+# Stage 1 / Stage 2 Wiring, Pinout & Electrical Safety Guide
 
-Hardware target (Stage 1 locked): **ESP32-S3-WROOM-1-N16R8** (`16 MB` Flash, `8 MB` Octal PSRAM, **ESP-IDF 6.0**) + **MCP2515 (`8 MHz` crystal)** + **MicroSD SPI** + **Waveshare 1.5" 128×128 16-bit RGB OLED (`SSD1351`)** + **ADXL345** + **Male/Female OBD-II Pigtails** + **`TLV1117LV` (`5.5 V` max!)** regulator.
+Hardware target: **ESP32-S3-WROOM-1-N16R8** (`16 MB` Flash, `8 MB` Octal PSRAM, **ESP-IDF 6.0**, FW `1.1-stg2`).
 
 > [!CAUTION]
 > **The ESP32-S3 is strictly `3.3 V` logic — its GPIOs are NOT `5 V` tolerant.**
-> Check **`MCP2515` `SO (MISO)` & `INT`**, and verify your **SD breakout's `MISO`** voltage before powering up with the ESP32-S3 connected.
+> Never feed raw `12 V` battery power to `AMS1117` or `TLV1117LV` (`5.5 V` max input!), and verify `MISO`/`INT` levels whenever using `5 V` parts (legacy `MCP2515`).
+
+---
+
+## 0. Master ESP32-S3-N16R8 Pin Enumeration (Quick Workbench Sheet)
+
+| GPIO | Bus / Domain | Active / Stage 1 | Stage 2 Migration | Notes / Level Check |
+| --- | --- | --- | --- | --- |
+| **`GPIO1`** | Control | **Mark / Page Button** | Same | Active LOW to `GND` (internal pull-up) |
+| **`GPIO2`** | Control | Status LED *(optional)* | Same | `330 Ω` series resistor |
+| **`GPIO4`** | **`I2C0` `SDA`** | **`ADXL345` `SDA`** (`0x53`) | **`ISM330DHCX` `SDA`** (`0x6A`/`0x6B`) + **`QMC5883L` `SDA`** (`0x0D`)* | Shared `3.3 V` I2C @ `400 kHz` (zero address conflict!) |
+| **`GPIO5`** | **`I2C0` `SCL`** | **`ADXL345` `SCL`** (`0x53`) | **`ISM330DHCX` `SCL`** (`0x6A`/`0x6B`) + **`QMC5883L` `SCL`** (`0x0D`)* | Shared `3.3 V` I2C @ `400 kHz` |
+| **`GPIO6`** | **`I2C0` DRDY** | `ADXL345` `INT1` *(opt.)* | `ISM330DHCX` `INT1` *(opt.)* | Optional low-jitter `400–500 Hz` data-ready |
+| **`GPIO7`** | **`SPI3` `CS`** | **`MicroSD` `CS`** | **`MicroSD` `CS`** *(solo on `SPI3`)* | Active LOW |
+| **`GPIO8`** | **`SPI2` `RST`** | **`SSD1351` OLED `RST`** | Same | Hardware reset |
+| **`GPIO9`** | **`SPI2` `DC`** | **`SSD1351` OLED `DC`** | Same | Data / Command |
+| **`GPIO10`** | **`SPI2` `CS`** | **`SSD1351` OLED `CS`** | Same | Active LOW |
+| **`GPIO11`** | **`SPI2` `MOSI`** | **`SSD1351` OLED `DIN`** | Same | Write-only @ `20 MHz` |
+| **`GPIO12`** | **`SPI2` `SCLK`** | **`SSD1351` OLED `CLK`** | Same | `20 MHz` |
+| **`GPIO15`** | **`SPI3` `MOSI`** | **`MicroSD` `DI`** (+ legacy `MCP2515` `SI`) | **`MicroSD` `DI`** *(solo)* | `10 MHz` |
+| **`GPIO16`** | **`SPI3` `MISO`** | **`MicroSD` `DO`** (+ legacy `MCP2515` `SO`) | **`MicroSD` `DO`** *(solo)* | `3.3 V` *(1k/2k divider only if legacy 5V `MCP2515`)* |
+| **`GPIO17`** | **`SPI3` `SCLK`** | **`MicroSD` `SCK`** (+ legacy `MCP2515` `SCK`) | **`MicroSD` `SCK`** *(solo)* | `10 MHz` |
+| **`GPIO18`** | **CAN / `TWAI`** | **`TWAI_TX` → `VP230` `TX`** *(legacy: `MCP2515` `CS`)* | Same (`CAN_USE_TWAI=1`) | Native `3.3 V` (`500 kbps`) |
+| **`GPIO21`** | **CAN / `TWAI`** | **`TWAI_RX` ← `VP230` `RX`** *(legacy: `MCP2515` `INT`)* | Same (`CAN_USE_TWAI=1`) | Native `3.3 V` *(1k/2k divider only if legacy 5V `MCP2515`)* |
+| **`GPIO38`** | **`UART1` `TX`** | **`M10-25Q` GPS `RX`** (`115200`) | Same | Cross-wired `ESP TX → GPS RX` (`3.3 V`) |
+| **`GPIO39`** | **`UART1` `RX`** | **`M10-25Q` GPS `TX`** (`115200`) | Same | Cross-wired `ESP RX ← GPS TX` (`3.3 V`) |
+| **`GPIO40`** | Spare | *Unassigned* | Spare / alt `TWAI_TX` | Available (e.g., buzzer / extra button) |
+| **`GPIO41`** | Spare | *Unassigned* | Spare / alt `TWAI_RX` | Available |
+| **`GPIO42`** | **GPS `PPS`** | **`M10-25Q` `PPS`** *(optional / wired ready)* | **1PPS rising-edge input** | `3.3 V` logic; optional sub-ms clock sync |
+
+*\*`QMC5883L` magnetometer note: shares `I2C0` (`GPIO4/5`, `0x0D`) with zero address conflict against `ADXL345` (`0x53`) or `ISM330DHCX` (`0x6A`/`0x6B`). Check two gotchas before connecting from the windshield-corner GPS puck: (1) verify its `SDA/SCL` pull-ups are to **`3.3 V`** (not `5 V`!), and (2) long wire runs (`>30–50 cm`) add capacitance that can degrade `400 kHz` I2C (if flaky, drop `I2C` to `100 kHz` or add `2.2 kΩ` pull-ups at `3.3 V`). Keep in mind cabin steel/heater ducts distort compass readings until hard/soft-iron calibrated.*
+
+**Reserved — DO NOT USE on `ESP32-S3-N16R8`:**
+- **`GPIO0`, `GPIO3`, `GPIO45`, `GPIO46`** — boot/strapping pins
+- **`GPIO19`, `GPIO20`** — native USB D−/D+ (`/dev/ttyACM0`)
+- **`GPIO26–GPIO37`** — internal Octal Flash / `8 MB` Octal PSRAM
+- **`GPIO43`, `GPIO44`** — UART0 console
+
+**IMU Migration Summary (`I2C0` — pin-for-pin drop-in!):**
+- `ADXL345` (`0x53`, 3-axis accel only) → **`SparkFun Micro ISM330DHCX (Qwiic)`** (`0x6A`/`0x6B`, 6-axis accel + gyro, `3.3 V` `I2C`-only).
+- Exact same pins (`3V3`, `GND`, `GPIO4 SDA`, `GPIO5 SCL`, opt. `GPIO6 INT1`); **no SPI/harness changes**. You can even wire both in parallel briefly on `I2C0` (`0x53` vs `0x6A/6B`) for side-by-side bench validation.
 
 ---
 
@@ -191,8 +231,8 @@ When upgrading from Stage 1 to Stage 2, the core display, SD, and button pins st
 | `GND` | `G` (`GND`) | Common ground |
 | `GPIO38` *(UART1 TX)* | `RX` (`R`) | Cross-wired! Sends `UBX-CFG-VALSET` at boot |
 | `GPIO39` *(UART1 RX)* | `TX` (`T`) | Cross-wired! Receives `10 Hz` `UBX-NAV-PVT` |
-| `GPIO42` *(opt.)* | `PPS` pad | Optional future sub-ms clock disciplining |
-| *Leave open* | `SCL` / `SDA` (`QMC5883L`) | Skip compass initially — cabin steel/heater/steering distort heading |
+| `GPIO42` *(opt.)* | `PPS` pad | `1PPS` rising-edge input for future sub-ms clock disciplining (`3.3 V`) |
+| `GPIO4` / `GPIO5` *(opt.)* | `SDA` / `SCL` (`QMC5883L`) | Shares **`I2C0`** (`0x0D` — no conflict with `0x53` or `0x6A`/`0x6B`); verify **`3.3 V` pull-ups** & check capacitance on long windshield wire runs |
 
 *\*Confirm the listing/silkscreen voltage range (`3.3–5.5 V` typical; onboard LDO feeds the M10). If a `3.3 V`-only header is marked, feed strictly from `3V3`.*
 - **Mounting:** Place **ceramic patch UP** at the front windshield corner / dash (in **PETG/ASA/ABS**, never PLA) and run **4 thin wires (`V, G, TX, RX`)** down to the cupholder pod.
