@@ -1,0 +1,123 @@
+{
+  "camera": "VIOFO A329S Interior (2K HDR)",
+  "image_size": [
+    2560,
+    1440
+  ],
+  "fps": 30.0,
+  "pattern_inner_corners": [
+    9,
+    6
+  ],
+  "square_size_m": 0.025,
+  "recommended_model": "fisheye_4_free",
+  "fisheye_4_free": {
+    "n_views": 58,
+    "rms_reproj_px": 1.4706,
+    "median_reproj_px": 0.9245,
+    "p95_reproj_px": 2.4933,
+    "K": [
+      [
+        777.6001,
+        0.0,
+        1259.0408
+      ],
+      [
+        0.0,
+        911.9488,
+        667.1204
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "D": [
+      0.022616,
+      -0.005002,
+      0.020787,
+      -0.009837
+    ],
+    "aspect_fx_over_fy": 0.85268,
+    "fov_h_deg": null,
+    "fov_v_deg": 89.0,
+    "fov_d_est_deg": null
+  },
+  "note_anamorphic_aspect": "All free models (pinhole_5, rational_8, thinprism_12, fisheye_4) independently converge to fx/fy \u2248 0.845\u20130.853 (horizontally stretched ~15% ISP output on 2K HDR); forcing fx=fy degrades RMS 3x+ and skews principal point.",
+  "note_motion_hdr": "Reprojection error correlates strongly with motion (r=0.838) due to rolling shutter + 2K HDR multi-exposure fusion. Calm subset (n=22, motion < 6.0): RMS=0.843 px, med=0.514 px, p95=1.773 px, fx=806.5, fy=971.8 (r=0.830), cx=1278.5, cy=665.6, D=[0.0138, -0.0489, 0.0874, -0.0340].",
+  "alternative_models": {
+    "rational_8_free": {
+      "n_views": 55,
+      "rms_reproj_px": 1.2741,
+      "K": [
+        [
+          770.47,
+          0.0,
+          1273.2649
+        ],
+        [
+          0.0,
+          906.3266,
+          675.6651
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "D": [
+        1.439863,
+        0.112396,
+        -0.002628,
+        -0.003428,
+        -0.001907,
+        1.750939,
+        0.41483,
+        0.002398,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "thinprism_12_free": {
+      "n_views": 55,
+      "rms_reproj_px": 1.3477,
+      "K": [
+        [
+          775.9796,
+          0.0,
+          1196.4418
+        ],
+        [
+          0.0,
+          917.1936,
+          695.0145
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "D": [
+        -0.030427,
+        -0.025451,
+        -0.003169,
+        -0.01542,
+        -0.005392,
+        0.218397,
+        -0.055291,
+        -0.012175,
+        0.020291,
+        0.00489,
+        -0.007573,
+        0.002501
+      ]
+    }
+  }
+}

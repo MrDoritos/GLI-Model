@@ -15,9 +15,11 @@
 #include "lwip/sockets.h"
 #include "tp20_kwp.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static const char *TAG = "web_ui";
 static esp_netif_t *s_ap_netif = NULL;
@@ -467,7 +469,16 @@ static const char INDEX_HTML[] =
 "<div style='margin-top:9px'><div class=sub style='display:flex;justify-content:space-between;margin:0 0 3px'><span id=dg-ring-l>Ring Buffer</span><span id=dg-psram>--</span></div>"
 "<div class=bar><i id=dg-ring-b></i></div></div>"
 "<div class=sub id=dg-info>File: -- | Uptime: -- | Marks: --</div>"
+"<div class=sub id=dg-cluster>Cluster (17 G002): waiting...</div>"
+"<div class=sub id=dg-sync>Sync IRQ: IMU -- • PPS --</div>"
 "<div class=sub>URLs: <b>http://gli.log</b> • <b>http://gli.local</b> • <b>http://192.168.4.1</b></div></div>"
+
+"<div class=card><h2>SD Card Logs <span id=lg-cnt>--</span></h2>"
+"<div class=row style='margin-top:0'>"
+"<button class=p onclick=loadLogs()>Refresh</button>"
+"<span class=sub id=lg-free style='margin:0'></span>"
+"</div>"
+"<div id=lg-list class=sub>Tap Refresh or open Diag tab to load logs.</div></div>"
 
 "<div class=card><h2>Active Group &amp; Carousel Raw Cells</h2>"
 "<table class=tbl><thead><tr><th>Grp</th><th>B1</th><th>B2</th><th>B3</th><th>B4</th></tr></thead><tbody id=dg-raw></tbody></table></div>"
@@ -500,7 +511,7 @@ static const char INDEX_HTML[] =
 "function kph2u(k){return metric?k:k*0.621371;}"
 "function m2alt(m){return metric?m:m*3.28084;}"
 "function fmtUp(s){s=s|0;const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),sc=s%60;return [h,m,sc].map(x=>String(x).padStart(2,'0')).join(':');}"
-"function setTab(t){tab=t;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id==='pane-'+t));if(t==='charts')drawCharts();if(t==='gps')drawMap();}"
+"function setTab(t){tab=t;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id==='pane-'+t));if(t==='charts')drawCharts();if(t==='gps')drawMap();if(t==='diag')loadLogs();}"
 "function toggleUnits(){metric=!metric;localStorage.setItem(UKEY,metric?'1':'0');updUnitLbl();if(lastS)renderAll(lastS);}"
 "function updUnitLbl(){const u=metric?'km/h':'MPH';$('ubtn').textContent=metric?'KM/H':'MPH';$('spd-l').textContent='SPEED '+u;$('g-spd-l').textContent='SPD '+u;$('g-alt-l').textContent=metric?'ALT m':'ALT ft';$('ch-spd-l').textContent='Speed '+u;}"
 "function togglePause(){paused=!paused;$('pausebtn').textContent=paused?'Resume':'Pause';$('pausebtn').className=paused?'w':'';}"
@@ -663,10 +674,21 @@ static const char INDEX_HTML[] =
 "$('dg-ring-l').textContent=`Ring Buffer: ${s.sys.ring_used} / ${s.sys.ring_cap}`;$('dg-psram').textContent=s.sys.psram?'Octal PSRAM':'SRAM fallback';"
 "$('dg-ring-b').style.width=(s.sys.ring_cap?Math.min(100,s.sys.ring_used/s.sys.ring_cap*100):0).toFixed(1)+'%';"
 "$('dg-info').textContent=`File: ${s.sd_file||'none'} • Uptime: ${fmtUp(s.sys.up_s)} • Marks: ${s.marks}`;"
+"$('dg-cluster').textContent=s.sys.cluster_ok?`Cluster (17 G002): ${s.sys.odo_km.toFixed(0)} km • ${s.sys.fuel_l.toFixed(1)} L (${s.sys.fuel_kg.toFixed(1)} kg) • ${s.sys.fuel_ohm.toFixed(0)} Ω`:'Cluster (17 G002): no reply (boot one-shot)';"
+"$('dg-sync').textContent=`Sync IRQ: IMU ${s.sys.imu_irq?s.sys.imu_irq_hz+' Hz':'POLL'} • PPS ${s.sys.pps_cnt>0?('#'+s.sys.pps_cnt+(s.sys.pps_us?' ('+(s.sys.pps_us-1000000>=0?'+':'')+(s.sys.pps_us-1000000)+'us)':'')):'waiting'}`;"
 "let raw=(s.gvals||[]).map(gv=>`<tr><td><b style='color:var(--ac)'>${pad3(gv.g)}</b></td>${gv.v.map(v=>`<td>${v.toFixed(2)}</td>`).join('')}</tr>`).join('');"
 "if(s.car_g>0&&s.car_v)raw+=`<tr><td><span style='color:var(--cy)'>C${pad3(s.car_g)}</span></td>${s.car_v.map(v=>`<td>${v.toFixed(2)}</td>`).join('')}</tr>`;"
 "$('dg-raw').innerHTML=raw||'<tr><td colspan=5 class=sub>No group data yet</td></tr>';"
 "}"
+"async function loadLogs(){const el=$('lg-list');el.textContent='Loading SD logs...';"
+"try{const d=await api('/api/logs');if(!d.ok){$('lg-cnt').textContent='ERR';el.textContent=d.err||'SD not mounted';return;}"
+"const fs=d.files||[];$('lg-cnt').textContent=fs.length+' file'+(fs.length===1?'':'s');"
+"$('lg-free').textContent=(d.free_mb||0)+' MB free';"
+"if(!fs.length){el.textContent='No log files found in /logs.';return;}"
+"const fsz=b=>b>=1048576?(b/1048576).toFixed(2)+' MB':b>=1024?(b/1024).toFixed(1)+' KB':b+' B';"
+"el.innerHTML='<table class=tbl><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>'+"
+"fs.map(f=>`<tr><td><b>${f.n}</b>${f.a?' <span class=\"badge ok\" style=\"margin-left:4px\">LIVE</span>':''}</td><td>${fsz(f.s)}</td><td style='text-align:right'><a class='btn sm p' href='/api/logs/dl?name=${encodeURIComponent(f.n)}' download='${f.n}'>Download</a></td></tr>`).join('')+'</tbody></table>';"
+"}catch(e){$('lg-cnt').textContent='ERR';el.textContent='Failed to load log list.';}}"
 "async function tick(){try{const s=await api('/api/status');renderAll(s);}catch(e){const c=$('conn');c.textContent='offline';c.className='badge er';}}"
 "window.addEventListener('resize',()=>{if(tab==='charts')drawCharts();if(tab==='gps')drawMap();});"
 "async function init(){updUnitLbl();renderBuiltins();renderPresets();try{catalog=await api('/api/catalog');for(const x of catalog)catMap[x[0]]=x;renderCats();renderCatalog();}catch(e){$('catlist').textContent='Catalog load failed';}await tick();setInterval(tick,500);}"
@@ -769,12 +791,17 @@ static esp_err_t handle_status(httpd_req_t *req) {
     n += snprintf(resp + n, sizeof(resp) - n,
         "]},\"sys\":{\"up_s\":%lu,\"fw\":\"%s\",\"disp_st\":%d,\"disp_det\":%s,"
         "\"sd_st\":%d,\"sd_det\":%s,\"sd_free_mb\":%lu,\"ring_used\":%lu,\"ring_cap\":%lu,"
-        "\"psram\":%s,\"ap_cli\":%u},\"groups\":[",
+        "\"psram\":%s,\"ap_cli\":%u,"
+        "\"cluster_ok\":%s,\"odo_km\":%.1f,\"fuel_l\":%.1f,\"fuel_ohm\":%.1f,\"fuel_kg\":%.2f,"
+        "\"imu_irq\":%s,\"imu_irq_hz\":%lu,\"pps_cnt\":%lu,\"pps_us\":%lu},\"groups\":[",
         (unsigned long)up_s, LOGGER_FW_VERSION,
         (int)s.disp.state, esc_disp_det,
         (int)s.sd.state, esc_sd_det,
         (unsigned long)s.sd_free_mb, (unsigned long)s.ring_used, (unsigned long)s.ring_cap,
-        s.psram_active ? "true" : "false", s.ap_clients);
+        s.psram_active ? "true" : "false", s.ap_clients,
+        s.cluster_valid ? "true" : "false", s.odo_km, s.fuel_liters, s.fuel_ohm, s.fuel_mass_kg,
+        s.imu_int_active ? "true" : "false", (unsigned long)s.imu_int_hz,
+        (unsigned long)s.gps_pps_count, (unsigned long)s.gps_pps_period_us);
 
     for (uint8_t i = 0; i < s.log_group_count && i < APP_MAX_GROUPS; i++) {
         n += snprintf(resp + n, sizeof(resp) - n, "%s%u", i ? "," : "", s.log_groups[i]);
@@ -949,6 +976,162 @@ static esp_err_t handle_dtc_csv(httpd_req_t *req) {
     return httpd_resp_send(req, csv, n);
 }
 
+typedef struct {
+    char     name[32];
+    uint32_t size;
+    bool     active;
+} log_file_entry_t;
+
+static bool is_safe_log_filename(const char *name) {
+    if (!name || !name[0]) return false;
+    size_t len = strlen(name);
+    if (len > 31 || name[0] == '.' || strstr(name, "..") != NULL) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (!(isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+static int cmp_log_entry_desc(const void *a, const void *b) {
+    const log_file_entry_t *ea = (const log_file_entry_t *)a;
+    const log_file_entry_t *eb = (const log_file_entry_t *)b;
+    /* Keep active file at the very top, then sort descending by filename */
+    if (ea->active != eb->active) return ea->active ? -1 : 1;
+    return strcmp(eb->name, ea->name);
+}
+
+static esp_err_t handle_logs_list(httpd_req_t *req) {
+    telemetry_snapshot_t snap;
+    app_state_get(&snap);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    if (snap.sd.state != SUBSYS_OK) {
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"SD not mounted\",\"files\":[]}");
+    }
+
+    static log_file_entry_t entries[64];
+    int count = 0;
+
+    app_sd_set_wants_bus(true);
+    app_tp20_txn_lock();
+    app_spi3_lock();
+    DIR *dir = opendir(SD_MOUNT_POINT "/logs");
+    if (dir) {
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL && count < 64) {
+            if (!is_safe_log_filename(ent->d_name)) continue;
+            char full[64];
+            int flen = snprintf(full, sizeof(full), SD_MOUNT_POINT "/logs/%.31s", ent->d_name);
+            if (flen <= 0 || flen >= (int)sizeof(full)) continue;
+            struct stat st;
+            if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            snprintf(entries[count].name, sizeof(entries[count].name), "%.31s", ent->d_name);
+            entries[count].size = (uint32_t)st.st_size;
+            entries[count].active = (snap.log_filename[0] != '\0' &&
+                                     strcasecmp(ent->d_name, snap.log_filename) == 0);
+            count++;
+        }
+        closedir(dir);
+    }
+    app_spi3_unlock();
+    app_tp20_txn_unlock();
+    app_sd_set_wants_bus(false);
+
+    if (!dir) {
+        return httpd_resp_sendstr(req, "{\"ok\":false,\"err\":\"Cannot open /logs\",\"files\":[]}");
+    }
+
+    if (count > 1) {
+        qsort(entries, (size_t)count, sizeof(entries[0]), cmp_log_entry_desc);
+    }
+
+    static char resp[4096];
+    int n = snprintf(resp, sizeof(resp), "{\"ok\":true,\"free_mb\":%lu,\"files\":[",
+                     (unsigned long)snap.sd_free_mb);
+    for (int i = 0; i < count && n < (int)sizeof(resp) - 96; i++) {
+        char esc_name[48];
+        append_json_str(esc_name, sizeof(esc_name), entries[i].name);
+        n += snprintf(resp + n, sizeof(resp) - n, "%s{\"n\":%s,\"s\":%lu,\"a\":%s}",
+                      i ? "," : "", esc_name, (unsigned long)entries[i].size,
+                      entries[i].active ? "true" : "false");
+    }
+    n += snprintf(resp + n, sizeof(resp) - n, "]}");
+    return httpd_resp_send(req, resp, n);
+}
+
+static esp_err_t handle_logs_dl(httpd_req_t *req) {
+    char query[96] = { 0 };
+    char name[40] = { 0 };
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "name", name, sizeof(name)) != ESP_OK ||
+        !is_safe_log_filename(name)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Invalid log filename");
+    }
+
+    telemetry_snapshot_t snap;
+    app_state_get(&snap);
+    if (snap.sd.state != SUBSYS_OK) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "SD card not mounted");
+    }
+
+    char path[96];
+    snprintf(path, sizeof(path), SD_MOUNT_POINT "/logs/%s", name);
+
+    app_sd_set_wants_bus(true);
+    app_tp20_txn_lock();
+    app_spi3_lock();
+    FILE *f = fopen(path, "r");
+    app_spi3_unlock();
+    app_tp20_txn_unlock();
+    app_sd_set_wants_bus(false);
+
+    if (!f) {
+        httpd_resp_set_status(req, "404 Not Found");
+        return httpd_resp_sendstr(req, "Log file not found");
+    }
+
+    char disp[96];
+    snprintf(disp, sizeof(disp), "attachment; filename=\"%s\"", name);
+    size_t nlen = strlen(name);
+    bool is_csv = (nlen >= 4 && strcasecmp(name + nlen - 4, ".csv") == 0);
+    httpd_resp_set_type(req, is_csv ? "text/csv; charset=utf-8" : "application/octet-stream");
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    static char dl_buf[4096];
+    esp_err_t send_err = ESP_OK;
+    while (1) {
+        app_sd_set_wants_bus(true);
+        app_tp20_txn_lock();
+        app_spi3_lock();
+        size_t got = fread(dl_buf, 1, sizeof(dl_buf), f);
+        app_spi3_unlock();
+        app_tp20_txn_unlock();
+        app_sd_set_wants_bus(false);
+
+        if (got == 0) break;
+        send_err = httpd_resp_send_chunk(req, dl_buf, (ssize_t)got);
+        if (send_err != ESP_OK) break;
+        /* Brief yield so CAN / SD tasks never starve during big Wi-Fi transfers */
+        vTaskDelay(1);
+    }
+
+    app_sd_set_wants_bus(true);
+    app_tp20_txn_lock();
+    app_spi3_lock();
+    fclose(f);
+    app_spi3_unlock();
+    app_tp20_txn_unlock();
+    app_sd_set_wants_bus(false);
+
+    if (send_err != ESP_OK) return send_err;
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
 static esp_err_t handle_carousel_post(httpd_req_t *req) {
     char body[64] = { 0 };
     int len = req->content_len;
@@ -1020,7 +1203,7 @@ esp_err_t web_ui_start(void) {
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.core_id = 0;
     hcfg.stack_size = 8192;
-    hcfg.max_uri_handlers = 12;
+    hcfg.max_uri_handlers = 16;
 
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &hcfg) != ESP_OK) {
@@ -1032,6 +1215,8 @@ esp_err_t web_ui_start(void) {
         { .uri = "/",              .method = HTTP_GET,  .handler = handle_index },
         { .uri = "/api/catalog",   .method = HTTP_GET,  .handler = handle_catalog },
         { .uri = "/api/status",    .method = HTTP_GET,  .handler = handle_status },
+        { .uri = "/api/logs",      .method = HTTP_GET,  .handler = handle_logs_list },
+        { .uri = "/api/logs/dl",   .method = HTTP_GET,  .handler = handle_logs_dl },
         { .uri = "/api/groups",    .method = HTTP_POST, .handler = handle_groups_post },
         { .uri = "/api/carousel",  .method = HTTP_POST, .handler = handle_carousel_post },
         { .uri = "/api/dtc/read",  .method = HTTP_POST, .handler = handle_dtc_read },

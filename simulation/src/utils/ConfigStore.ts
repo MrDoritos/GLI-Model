@@ -1,6 +1,7 @@
 import type { DsgMode, TransmissionType, VehicleConfig } from '../vehicle/VehicleConfig.ts';
 import type { EngineAnimMode, GraphicsPreset } from '../vehicle/CarModel.ts';
-import type { GamepadPedalMode } from '../input/InputController.ts';
+import type { GamepadPedalMode, WheelCalibrationData } from '../input/InputController.ts';
+import type { FfbSettings } from '../input/ForceFeedback.ts';
 
 export const CONFIG_STORAGE_KEY = 'gli_sim_config_v1';
 
@@ -52,6 +53,8 @@ export interface SavedSimConfig {
   graphicsPreset?: GraphicsPreset;
   engineAnimMode?: EngineAnimMode;
   gamepadPedalMode?: GamepadPedalMode;
+  wheelCalibration?: WheelCalibrationData | null;
+  ffbSettings?: FfbSettings;
   touchSteerMode?: 'wheel' | 'buttons';
   cockpitFovDeg?: number;
   invertCameraLook?: boolean;

@@ -2,15 +2,85 @@ import type { VehicleInput } from '../vehicle/VehicleDynamics.ts';
 
 export type GamepadPedalMode = 'auto' | 'triggers' | 'stick' | 'pedals';
 
+export interface WheelCalibrationData {
+  deviceMatch?: string;
+  wheelAxis: number;
+  wheelDeadzone: number;
+  throttleAxis: number;
+  throttleRest: number;
+  throttleFull: number;
+  brakeAxis: number;
+  brakeRest: number;
+  brakeFull: number;
+  brakeCurve: number;
+}
+
+export type WheelCalStep = 'idle' | 'rest' | 'throttle' | 'brake';
+
 export interface GamepadAnalogDebug {
   connected: boolean;
   id: string;
   mapping: string;
+  isWheel: boolean;
   steer: number;
   throttle: number;
   brake: number;
   axesCount: number;
   rawAxes: number[];
+}
+
+export function isSteeringWheelId(id: string): boolean {
+  if (!id) return false;
+  const s = id.toLowerCase();
+  return (
+    s.includes('g29') ||
+    s.includes('g920') ||
+    s.includes('g923') ||
+    s.includes('g27') ||
+    s.includes('g25') ||
+    s.includes('driving force') ||
+    s.includes('dfgt') ||
+    s.includes('046d:c24f') ||
+    s.includes('046d:c260') ||
+    s.includes('046d:c262') ||
+    s.includes('046d:c266') ||
+    s.includes('046d:c26e') ||
+    s.includes('046d:c299') ||
+    s.includes('046d:c29b') ||
+    s.includes('046d:c298') ||
+    s.includes('c24f') ||
+    s.includes('c260') ||
+    s.includes('c262') ||
+    s.includes('c266') ||
+    s.includes('c26e') ||
+    s.includes('thrustmaster') ||
+    s.includes('t150') ||
+    s.includes('t248') ||
+    s.includes('t300') ||
+    s.includes('t500') ||
+    s.includes('t-gt') ||
+    s.includes('tmx') ||
+    s.includes('fanatec') ||
+    s.includes('moza') ||
+    s.includes('simucube') ||
+    s.includes('steering wheel') ||
+    s.includes('racing wheel')
+  );
+}
+
+export function createDefaultWheelCalibration(deviceId?: string): WheelCalibrationData {
+  return {
+    deviceMatch: deviceId ? deviceId.slice(0, 48) : undefined,
+    wheelAxis: 0,
+    wheelDeadzone: 0.004,
+    throttleAxis: 2,
+    throttleRest: 1.0,
+    throttleFull: -1.0,
+    brakeAxis: 3,
+    brakeRest: 1.0,
+    brakeFull: -1.0,
+    brakeCurve: 1.0,
+  };
 }
 
 export interface EdgeActions {
@@ -73,6 +143,100 @@ export interface GamepadLike {
   axes: readonly number[];
   buttons: readonly { pressed: boolean; value: number }[];
   mapping: string;
+  id?: string;
+}
+
+export interface WheelDecodeResult {
+  steer: number;
+  throttle: number;
+  brake: number;
+  orbitX: number;
+  orbitY: number;
+  analogPedals: boolean;
+  directSteering: boolean;
+}
+
+/**
+ * Pure helper decoding high-resolution racing wheel steering & separate/inverted pedals
+ * (Logitech G29/G920/G923, Thrustmaster, Fanatec, Moza, etc.) across Linux/Windows/macOS.
+ */
+export function decodeWheelInput(
+  pad: GamepadLike,
+  cal: AxisCalibrationState,
+  wheelCal: WheelCalibrationData,
+  hasExplicitCal: boolean,
+): WheelDecodeResult {
+  const wAxis = wheelCal.wheelAxis >= 0 && wheelCal.wheelAxis < pad.axes.length ? wheelCal.wheelAxis : 0;
+  const dz = clamp(wheelCal.wheelDeadzone, 0, 0.05);
+  // True linear 1:1 steering for physical racing wheels (no gamepad 1.45 expo distortion!)
+  const rawWheel = applyDeadzone(pad.axes[wAxis] ?? 0, dz);
+  const steer = -rawWheel;
+
+  const normalizePedal = (
+    axisIdx: number,
+    explicitRest: number,
+    explicitFull: number,
+    curve: number,
+    deadzone = 0.015,
+  ): number => {
+    if (axisIdx < 0 || axisIdx >= pad.axes.length) return 0;
+    const raw = pad.axes[axisIdx] ?? 0;
+
+    let rest = explicitRest;
+    let full = explicitFull;
+    if (!hasExplicitCal) {
+      // Auto-learn resting endpoint & polarity (+1 released -> -1 pressed, or -1 -> +1)
+      if (!cal.calibrated[axisIdx]) {
+        if (Math.abs(raw) > 0.25) {
+          cal.calibrated[axisIdx] = true;
+          cal.rest[axisIdx] = raw >= 0 ? 1.0 : -1.0;
+        } else {
+          return 0;
+        }
+      }
+      rest = cal.rest[axisIdx] ?? 1.0;
+      full = rest >= 0 ? -1.0 : 1.0;
+    }
+
+    const span = full - rest;
+    if (Math.abs(span) < 0.2) return 0;
+    const norm = clamp((raw - rest) / span, 0, 1);
+    return shapePedal(norm, deadzone, clamp(curve, 0.6, 2.2));
+  };
+
+  const tAxis =
+    wheelCal.throttleAxis >= 0 && wheelCal.throttleAxis < pad.axes.length
+      ? wheelCal.throttleAxis
+      : pad.axes.length > 2
+        ? 2
+        : 1;
+  const bAxis =
+    wheelCal.brakeAxis >= 0 && wheelCal.brakeAxis < pad.axes.length
+      ? wheelCal.brakeAxis
+      : pad.axes.length > 3
+        ? 3
+        : pad.axes.length > 2
+          ? 2
+          : -1;
+
+  const throttle = normalizePedal(tAxis, wheelCal.throttleRest, wheelCal.throttleFull, 1.0, 0.015);
+  const brake = normalizePedal(
+    bAxis,
+    wheelCal.brakeRest,
+    wheelCal.brakeFull,
+    wheelCal.brakeCurve,
+    0.015,
+  );
+
+  return {
+    steer,
+    throttle,
+    brake,
+    orbitX: 0,
+    orbitY: 0,
+    analogPedals: true,
+    directSteering: true,
+  };
 }
 
 /**
@@ -84,7 +248,13 @@ export function decodeGamepadInput(
   mode: GamepadPedalMode,
   cal: AxisCalibrationState,
   steeringLinearity = 1.45,
-): { steer: number; throttle: number; brake: number; orbitX: number; orbitY: number; analogPedals: boolean } {
+  wheelCal?: WheelCalibrationData,
+  hasExplicitWheelCal = false,
+): WheelDecodeResult {
+  const autoWheel = mode === 'auto' && Boolean(pad.id && isSteeringWheelId(pad.id));
+  if (mode === 'pedals' || autoWheel) {
+    return decodeWheelInput(pad, cal, wheelCal ?? createDefaultWheelCalibration(pad.id), hasExplicitWheelCal);
+  }
   // Steering (inverted: left = -1 in API => +1 left in sim), shaped by configurable expo/linearity
   const rawAxisX = applyDeadzone(pad.axes[0] ?? 0, 0.08);
   const exp = clamp(steeringLinearity, 1.0, 2.5);
@@ -92,23 +262,6 @@ export function decodeGamepadInput(
 
   const btnVal = (idx: number) => pad.buttons[idx]?.value ?? 0;
   const btnPressed = (idx: number) => Boolean(pad.buttons[idx]?.pressed);
-
-  // Inverted wheel pedal axis (+1 released -> -1 pressed)
-  const readInvertedPedalAxis = (axisIdx: number): number => {
-    if (axisIdx < 0 || axisIdx >= pad.axes.length) return 0;
-    const raw = pad.axes[axisIdx] ?? 0;
-    if (!cal.calibrated[axisIdx]) {
-      if (Math.abs(raw) > 0.15) {
-        cal.calibrated[axisIdx] = true;
-        cal.rest[axisIdx] = raw >= 0 ? 1.0 : -1.0;
-      } else {
-        return 0;
-      }
-    }
-    const rest = cal.rest[axisIdx] ?? 1.0;
-    const norm = rest >= 0 ? (rest - raw) * 0.5 : (raw - rest) * 0.5;
-    return shapePedal(norm);
-  };
 
   const isStandard = pad.mapping === 'standard';
   const hasSixPlusAxes = pad.axes.length >= 6;
@@ -229,10 +382,6 @@ export function decodeGamepadInput(
     throttle = stickThrottle;
     brake = stickBrake;
     analogPedals = true;
-  } else if (mode === 'pedals') {
-    throttle = readInvertedPedalAxis(2);
-    brake = pad.axes.length > 3 ? readInvertedPedalAxis(3) : readInvertedPedalAxis(1);
-    analogPedals = true;
   } else {
     // 'auto':
     // - standard or 6+ axis or 8+ button dual-stick pads: triggers ONLY (never mix Stick Y!)
@@ -261,7 +410,7 @@ export function decodeGamepadInput(
     orbitY = applyDeadzone(pad.axes[4] ?? 0, 0.12);
   }
 
-  return { steer, throttle, brake, orbitX, orbitY, analogPedals };
+  return { steer, throttle, brake, orbitX, orbitY, analogPedals, directSteering: false };
 }
 
 export class InputController {
@@ -297,10 +446,17 @@ export class InputController {
   private activeGamepadId: string | null = null;
   private axisCal: AxisCalibrationState = createAxisCalibration();
   private pedalMode: GamepadPedalMode = 'auto';
+  private wheelCal: WheelCalibrationData = createDefaultWheelCalibration();
+  private hasExplicitWheelCal = false;
+  private wheelCalStep: WheelCalStep = 'idle';
+  private wheelCalBaseline: number[] = [];
+  private wheelCalStatus = 'Auto-detects Logitech G29/G920/G923, Thrustmaster & Fanatec';
+  private onWheelCalChange?: (cal: WheelCalibrationData | null) => void;
   private lastPadDebug: GamepadAnalogDebug = {
     connected: false,
     id: '',
     mapping: '',
+    isWheel: false,
     steer: 0,
     throttle: 0,
     brake: 0,
@@ -395,6 +551,135 @@ export class InputController {
     return this.lastPadDebug;
   }
 
+  public setWheelCalibration(cal: WheelCalibrationData | null): void {
+    if (cal) {
+      this.wheelCal = { ...cal };
+      this.hasExplicitWheelCal = true;
+      this.wheelCalStatus = `Calibrated: Gas A${cal.throttleAxis} · Brake A${cal.brakeAxis} · DZ ${(cal.wheelDeadzone * 100).toFixed(1)}%`;
+    } else {
+      this.wheelCal = createDefaultWheelCalibration(this.activeGamepadId ?? undefined);
+      this.hasExplicitWheelCal = false;
+      this.wheelCalStep = 'idle';
+      this.wheelCalStatus = 'Auto-detects Logitech G29/G920/G923, Thrustmaster & Fanatec';
+    }
+    this.axisCal = createAxisCalibration();
+  }
+
+  public getWheelCalibration(): WheelCalibrationData | null {
+    return this.hasExplicitWheelCal ? { ...this.wheelCal } : null;
+  }
+
+  public setWheelDeadzone(dz: number): void {
+    this.wheelCal.wheelDeadzone = clamp(dz, 0, 0.05);
+    this.onWheelCalChange?.(this.hasExplicitWheelCal ? { ...this.wheelCal } : null);
+  }
+
+  public getWheelDeadzone(): number {
+    return this.wheelCal.wheelDeadzone;
+  }
+
+  public setBrakeCurve(curve: number): void {
+    this.wheelCal.brakeCurve = clamp(curve, 0.6, 2.2);
+    this.onWheelCalChange?.(this.hasExplicitWheelCal ? { ...this.wheelCal } : null);
+  }
+
+  public getBrakeCurve(): number {
+    return this.wheelCal.brakeCurve;
+  }
+
+  public getWheelCalStep(): WheelCalStep {
+    return this.wheelCalStep;
+  }
+
+  public getWheelCalStatus(): string {
+    return this.wheelCalStatus;
+  }
+
+  /**
+   * 3-step interactive wheel/pedal calibration wizard:
+   *  1. 'rest'     -> capture neutral wheel & released pedal rest positions
+   *  2. 'throttle' -> press Gas fully, click again to detect axis + full travel
+   *  3. 'brake'    -> press Brake firmly (matches G29 rubber bumper!), click again to save
+   */
+  public advanceWheelCalibration(): { step: WheelCalStep; status: string } {
+    const pad = this.getActiveGamepad();
+    if (!pad) {
+      this.wheelCalStep = 'idle';
+      this.wheelCalStatus = 'Connect your wheel/pedals first, then click Calibrate.';
+      return { step: this.wheelCalStep, status: this.wheelCalStatus };
+    }
+    const axes = pad.axes.map((v) => v ?? 0);
+
+    if (this.wheelCalStep === 'idle') {
+      this.wheelCalBaseline = [...axes];
+      this.wheelCalStep = 'rest';
+      this.wheelCalStatus = 'Step 1/3: Feet OFF pedals, center wheel -> click Next';
+      return { step: this.wheelCalStep, status: this.wheelCalStatus };
+    }
+
+    if (this.wheelCalStep === 'rest') {
+      this.wheelCalBaseline = [...axes];
+      this.wheelCalStep = 'throttle';
+      this.wheelCalStatus = 'Step 2/3: Hold GAS pedal all the way down -> click Next';
+      return { step: this.wheelCalStep, status: this.wheelCalStatus };
+    }
+
+    if (this.wheelCalStep === 'throttle') {
+      let bestIdx = -1;
+      let bestDelta = 0.25;
+      for (let i = 0; i < axes.length; i++) {
+        const d = Math.abs(axes[i] - (this.wheelCalBaseline[i] ?? 0));
+        if (d > bestDelta) {
+          bestDelta = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) {
+        this.wheelCalStatus = 'No gas pedal movement detected — hold GAS fully and click Next.';
+        return { step: this.wheelCalStep, status: this.wheelCalStatus };
+      }
+      this.wheelCal.deviceMatch = pad.id.slice(0, 48);
+      this.wheelCal.throttleAxis = bestIdx;
+      this.wheelCal.throttleRest = this.wheelCalBaseline[bestIdx] ?? 1.0;
+      this.wheelCal.throttleFull = axes[bestIdx];
+      this.wheelCalStep = 'brake';
+      this.wheelCalStatus = `Gas = A${bestIdx}. Step 3/3: Hold BRAKE firmly -> click Finish`;
+      return { step: this.wheelCalStep, status: this.wheelCalStatus };
+    }
+
+    // 'brake' -> finish & persist!
+    let bestIdx = -1;
+    let bestDelta = 0.20;
+    for (let i = 0; i < axes.length; i++) {
+      if (i === this.wheelCal.throttleAxis) continue;
+      const d = Math.abs(axes[i] - (this.wheelCalBaseline[i] ?? 0));
+      if (d > bestDelta) {
+        bestDelta = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) {
+      this.wheelCalStatus = 'No brake movement detected — press BRAKE firmly and click Finish.';
+      return { step: this.wheelCalStep, status: this.wheelCalStatus };
+    }
+    this.wheelCal.brakeAxis = bestIdx;
+    this.wheelCal.brakeRest = this.wheelCalBaseline[bestIdx] ?? 1.0;
+    this.wheelCal.brakeFull = axes[bestIdx];
+    this.wheelCal.wheelAxis = bestIdx === 0 || this.wheelCal.throttleAxis === 0 ? 1 : 0;
+    this.hasExplicitWheelCal = true;
+    this.wheelCalStep = 'idle';
+    this.axisCal = createAxisCalibration();
+    this.wheelCalStatus =
+      `Saved! Gas A${this.wheelCal.throttleAxis} (${this.wheelCal.throttleRest.toFixed(2)}→${this.wheelCal.throttleFull.toFixed(2)}) · ` +
+      `Brake A${this.wheelCal.brakeAxis} (${this.wheelCal.brakeRest.toFixed(2)}→${this.wheelCal.brakeFull.toFixed(2)})`;
+    this.onWheelCalChange?.({ ...this.wheelCal });
+    return { step: this.wheelCalStep, status: this.wheelCalStatus };
+  }
+
+  public setWheelCalChangeListener(cb: (cal: WheelCalibrationData | null) => void): void {
+    this.onWheelCalChange = cb;
+  }
+
   private readonly onPadConnected = (e: GamepadEvent): void => {
     this.activeGamepadId = e.gamepad.id;
     this.axisCal = createAxisCalibration();
@@ -409,6 +694,7 @@ export class InputController {
       connected: false,
       id: '',
       mapping: '',
+      isWheel: false,
       steer: 0,
       throttle: 0,
       brake: 0,
@@ -492,22 +778,44 @@ export class InputController {
     let cameraOrbitY = 0;
     let gamepadActive = false;
     let useAnalogPedals = false;
+    let directSteering = false;
 
     const pad = this.getActiveGamepad();
     if (pad) {
       gamepadActive = true;
+      const isWheel = this.pedalMode === 'pedals' || (this.pedalMode === 'auto' && isSteeringWheelId(pad.id));
       const isPressed = (idx: number) => Boolean(pad.buttons[idx]?.pressed);
       const justPressed = (idx: number) => isPressed(idx) && !this.prevPadButtons[idx];
 
-      const decoded = decodeGamepadInput(pad, this.pedalMode, this.axisCal, this.steeringLinearity);
+      const decoded = decodeGamepadInput(
+        pad,
+        this.pedalMode,
+        this.axisCal,
+        this.steeringLinearity,
+        this.wheelCal,
+        this.hasExplicitWheelCal,
+      );
       padSteer = decoded.steer;
       padThrottle = decoded.throttle;
       padBrake = decoded.brake;
       cameraOrbitX = decoded.orbitX;
       cameraOrbitY = decoded.orbitY;
-      useAnalogPedals = decoded.analogPedals && (padThrottle > 0.005 || padBrake > 0.005);
+      useAnalogPedals = decoded.analogPedals;
+      directSteering = decoded.directSteering;
 
-      if (pad.mapping === 'standard') {
+      if (isWheel) {
+        // Logitech G29 / G920 / G923 & generic racing wheel mapping:
+        // button[4] = Right paddle (Shift UP), button[5] = Left paddle (Shift DOWN)
+        padHandbrake = isPressed(0) || isPressed(2) ? 1 : 0; // Cross / Circle
+        if (justPressed(4)) this.pending.shiftUp = true; // Right paddle
+        if (justPressed(5)) this.pending.shiftDown = true; // Left paddle
+        if (justPressed(1)) this.pending.toggleAuto = true; // Square
+        if (justPressed(3)) this.pending.cycleCamera = true; // Triangle
+        if (justPressed(6)) this.pending.toggleLights = true; // R2
+        if (justPressed(7)) this.pending.cycleTrack = true; // L2
+        if (justPressed(8)) this.pending.resetCar = true; // Share / Back
+        if (justPressed(9)) this.pending.resetCamera = true; // Options / Start
+      } else if (pad.mapping === 'standard') {
         padHandbrake = isPressed(0) || isPressed(1) ? 1 : 0; // A / B
         if (justPressed(4)) this.pending.shiftDown = true; // LB / L1
         if (justPressed(5)) this.pending.shiftUp = true; // RB / R1
@@ -529,6 +837,7 @@ export class InputController {
         connected: true,
         id: pad.id,
         mapping: pad.mapping || 'generic',
+        isWheel,
         steer: padSteer,
         throttle: padThrottle,
         brake: padBrake,
@@ -541,6 +850,7 @@ export class InputController {
         connected: false,
         id: '',
         mapping: '',
+        isWheel: false,
         steer: 0,
         throttle: 0,
         brake: 0,
@@ -556,27 +866,41 @@ export class InputController {
     const touchSteer = this.touchWheelActive ? shapedWheelSteer : touchBtnSteer;
     const rawThrottle = Math.max(kbdThrottle, padThrottle, this.touchThrottle);
     const rawBrake = Math.max(kbdBrake, padBrake, this.touchBrake);
-    const rawSteer =
-      Math.abs(padSteer) > 0.01 ? padSteer : Math.abs(touchSteer) > 0.001 ? touchSteer : kbdSteer;
+    // In wheel mode, always trust the physical wheel even right through exact 0.0 center
+    const rawSteer = directSteering
+      ? padSteer
+      : Math.abs(padSteer) > 0.01
+        ? padSteer
+        : Math.abs(touchSteer) > 0.001
+          ? touchSteer
+          : kbdSteer;
     const handbrake = Math.max(kbdHandbrake, padHandbrake, this.touchHandbrake);
 
-    // Responsive tracking on analog joystick/touch-wheel, gentle ramp on digital keys/buttons
-    const analogThr = useAnalogPedals && padThrottle >= kbdThrottle && padThrottle >= this.touchThrottle;
-    const analogBrk = useAnalogPedals && padBrake >= kbdBrake && padBrake >= this.touchBrake;
-    const thrRate = analogThr ? 30.0 : rawThrottle > this.smoothThrottle ? 9.0 : 12.0;
-    const brkRate = analogBrk ? 30.0 : rawBrake > this.smoothBrake ? 10.0 : 14.0;
-    const isAnalogSteer = (gamepadActive && Math.abs(padSteer) > 0.01) || this.touchWheelActive;
-    const strRate = isAnalogSteer ? 14.5 : Math.abs(rawSteer) > 0.01 ? 5.5 : 10.0;
+    if (directSteering) {
+      // Zero rubbery filter lag for physical racing wheels & high-res pedals
+      this.smoothThrottle = rawThrottle;
+      this.smoothBrake = rawBrake;
+      this.smoothSteer = rawSteer;
+    } else {
+      // Responsive tracking on analog joystick/touch-wheel, gentle ramp on digital keys/buttons
+      const analogThr = useAnalogPedals && padThrottle >= kbdThrottle && padThrottle >= this.touchThrottle;
+      const analogBrk = useAnalogPedals && padBrake >= kbdBrake && padBrake >= this.touchBrake;
+      const thrRate = analogThr ? 30.0 : rawThrottle > this.smoothThrottle ? 9.0 : 12.0;
+      const brkRate = analogBrk ? 30.0 : rawBrake > this.smoothBrake ? 10.0 : 14.0;
+      const isAnalogSteer = (gamepadActive && Math.abs(padSteer) > 0.01) || this.touchWheelActive;
+      const strRate = isAnalogSteer ? 14.5 : Math.abs(rawSteer) > 0.01 ? 5.5 : 10.0;
 
-    this.smoothThrottle += (rawThrottle - this.smoothThrottle) * (1 - Math.exp(-thrRate * dt));
-    this.smoothBrake += (rawBrake - this.smoothBrake) * (1 - Math.exp(-brkRate * dt));
-    this.smoothSteer += (rawSteer - this.smoothSteer) * (1 - Math.exp(-strRate * dt));
+      this.smoothThrottle += (rawThrottle - this.smoothThrottle) * (1 - Math.exp(-thrRate * dt));
+      this.smoothBrake += (rawBrake - this.smoothBrake) * (1 - Math.exp(-brkRate * dt));
+      this.smoothSteer += (rawSteer - this.smoothSteer) * (1 - Math.exp(-strRate * dt));
+    }
 
     return {
       throttle: this.smoothThrottle,
       brake: this.smoothBrake,
       steer: this.smoothSteer,
       handbrake,
+      directSteering,
       cameraOrbitX,
       cameraOrbitY,
       gamepadActive,

@@ -20,7 +20,7 @@ float kwp_decode_cell(uint8_t type, uint8_t a, uint8_t b) {
         case 0x16: return 0.001f * a * b;                      /* ms injection timing */
         case 0x17: return (float)a * (float)b / 256.0f;        /* % throttle / duty (bench: 99.6%) */
         case 0x19: return 0.01f * a * b;                       /* g/s MAF */
-        case 0x1B: return 0.1f * a * ((float)b - 128.0f);      /* Ign timing deg BTDC */
+        case 0x1B: return 0.01f * a * ((float)b - 128.0f);     /* Ign timing deg BTDC (0.75°/LSB verified) */
         case 0x1F: return (float)a * (float)b / 2560.0f;       /* Lambda (bench 031: 1.000) */
         case 0x21: return (a != 0) ? (100.0f * b / a) : 0.0f;  /* % Load / N75 (bench-verified) */
         case 0x22: return 0.01f * a * ((float)b - 128.0f);     /* Knock retard deg KW */
@@ -207,23 +207,40 @@ bool tp20_keepalive(mcp2515_t *can, tp20_session_t *s) {
     return false;
 }
 
-bool tp20_open_engine(mcp2515_t *can, tp20_session_t *s, bool enable_turbo) {
+void tp20_close(mcp2515_t *can, tp20_session_t *s) {
+    if (!can || !s) return;
+    if (s->connected && s->ecu_rx_id != 0) {
+        can_frame_t disc = { .id = s->ecu_rx_id, .dlc = 1, .data = { 0xA8 } };
+        mcp2515_send_frame(can, &disc);
+        can_frame_t rx;
+        wait_rx_id(can, s->tester_rx_id, &rx, 40);
+    }
+    memset(s, 0, sizeof(*s));
+}
+
+static bool tp20_open_module(
+    mcp2515_t *can,
+    tp20_session_t *s,
+    uint8_t dest_addr,
+    uint32_t setup_timeout_ms,
+    uint32_t param_timeout_ms
+) {
     memset(s, 0, sizeof(*s));
 
     /* Drain any stale RX frames */
     can_frame_t dummy;
     for (int i = 0; i < 8 && mcp2515_read_frame(can, &dummy); i++) {}
 
-    /* Step 1: Open channel to 01-Engine (exact captured VCDS frame) */
+    /* Step 1: Open TP 2.0 channel to requested module (0x01=Engine, 0x17=Instruments) */
     can_frame_t open_req = {
         .id = 0x200,
         .dlc = 7,
-        .data = { 0x01, 0xC0, 0x00, 0x10, 0x00, 0x03, 0x01 },
+        .data = { dest_addr, 0xC0, 0x00, 0x10, 0x00, 0x03, 0x01 },
     };
     if (mcp2515_send_frame(can, &open_req) != ESP_OK) return false;
 
     can_frame_t setup_rx;
-    if (!wait_rx_id(can, 0x201, &setup_rx, 250) || setup_rx.dlc < 7 || setup_rx.data[1] != 0xD0) {
+    if (!wait_rx_id(can, 0x201, &setup_rx, setup_timeout_ms) || setup_rx.dlc < 7 || setup_rx.data[1] != 0xD0) {
         return false;
     }
 
@@ -243,12 +260,99 @@ bool tp20_open_engine(mcp2515_t *can, tp20_session_t *s, bool enable_turbo) {
     if (mcp2515_send_frame(can, &param_tx) != ESP_OK) return false;
 
     can_frame_t param_rx;
-    if (!wait_rx_id(can, s->tester_rx_id, &param_rx, 250) || param_rx.dlc < 1 || param_rx.data[0] != 0xA1) {
+    if (!wait_rx_id(can, s->tester_rx_id, &param_rx, param_timeout_ms) || param_rx.dlc < 1 || param_rx.data[0] != 0xA1) {
         return false;
     }
 
     s->connected = true;
     s->last_rx_us = esp_timer_get_time();
+    return true;
+}
+
+bool tp20_read_cluster_info(
+    mcp2515_t *can,
+    float *odo_km_out,
+    float *fuel_l_out,
+    float *fuel_ohm_out,
+    char *raw_out,
+    size_t raw_cap
+) {
+    if (odo_km_out)   *odo_km_out = 0.0f;
+    if (fuel_l_out)   *fuel_l_out = 0.0f;
+    if (fuel_ohm_out) *fuel_ohm_out = 0.0f;
+    if (raw_out && raw_cap > 0) raw_out[0] = '\0';
+
+    tp20_session_t cs;
+    /* Short bounded timeout (400 ms setup) so bench without cluster still connects 01-Engine fast */
+    if (!tp20_open_module(can, &cs, 0x17, 400, 300)) {
+        ESP_LOGI(TAG, "17-Instruments not responding (bench/timeout)");
+        return false;
+    }
+
+    /* Try VAG KWP2000 session 0x89; fall back quickly to 0x81 if cluster rejects 0x89 */
+    uint8_t resp[64];
+    uint16_t rlen = 0;
+    const uint8_t s89[2] = { 0x10, 0x89 };
+    const uint8_t s81[2] = { 0x10, 0x81 };
+    bool sess_ok = tp20_kwp_transact_ex(can, &cs, s89, 2, resp, sizeof(resp), &rlen, 220) == TP20_RES_OK &&
+                   rlen >= 2 && resp[0] == 0x50;
+    if (!sess_ok) {
+        sess_ok = tp20_kwp_transact_ex(can, &cs, s81, 2, resp, sizeof(resp), &rlen, 200) == TP20_RES_OK &&
+                  rlen >= 2 && resp[0] == 0x50;
+    }
+    if (!sess_ok) {
+        ESP_LOGW(TAG, "17-Instruments KWP session rejected (rlen=%u r0=0x%02X)", rlen, rlen ? resp[0] : 0);
+        tp20_close(can, &cs);
+        return false;
+    }
+
+    /* Read Group 002 (Odometer, Fuel Volume, Fuel Sender Ohm, Status/Temp) */
+    const uint8_t g2[2] = { 0x21, 0x02 };
+    tp20_res_t res = tp20_kwp_transact_ex(can, &cs, g2, 2, resp, sizeof(resp), &rlen, 250);
+    tp20_close(can, &cs);
+
+    if (res != TP20_RES_OK || rlen < 5 || resp[0] != 0x61 || resp[1] != 0x02) {
+        ESP_LOGW(TAG, "17-Instruments G002 read failed (res=%d rlen=%u r0=0x%02X)",
+                 (int)res, rlen, rlen ? resp[0] : 0);
+        return false;
+    }
+
+    uint8_t n = (uint8_t)((rlen - 2) / 3);
+    if (n > 4) n = 4;
+    float vals[4] = { 0 };
+    uint8_t types[4] = { 0 }, a_b[4] = { 0 }, b_b[4] = { 0 };
+    for (uint8_t i = 0; i < n; i++) {
+        types[i] = resp[2 + i * 3];
+        a_b[i]   = resp[2 + i * 3 + 1];
+        b_b[i]   = resp[2 + i * 3 + 2];
+        vals[i]  = kwp_decode_cell(types[i], a_b[i], b_b[i]);
+    }
+
+    /* Log exact raw triplets so cluster cell formulas can be verified in-car */
+    ESP_LOGI(TAG, "17-Instruments G002 (%u cells): [0x%02X:%u,%u=%.1f] [0x%02X:%u,%u=%.1f] [0x%02X:%u,%u=%.1f] [0x%02X:%u,%u=%.1f]",
+             n,
+             types[0], a_b[0], b_b[0], vals[0],
+             types[1], a_b[1], b_b[1], vals[1],
+             types[2], a_b[2], b_b[2], vals[2],
+             types[3], a_b[3], b_b[3], vals[3]);
+
+    if (raw_out && raw_cap > 0) {
+        int off = 0;
+        for (uint8_t i = 0; i < n && (size_t)off < raw_cap; i++) {
+            off += snprintf(raw_out + off, raw_cap - (size_t)off, "%s%02X:%02X%02X",
+                            i ? ";" : "", types[i], a_b[i], b_b[i]);
+        }
+    }
+    if (odo_km_out && n >= 1)   *odo_km_out = vals[0];
+    if (fuel_l_out && n >= 2)   *fuel_l_out = vals[1];
+    if (fuel_ohm_out && n >= 3) *fuel_ohm_out = vals[2];
+    return true;
+}
+
+bool tp20_open_engine(mcp2515_t *can, tp20_session_t *s, bool enable_turbo) {
+    if (!tp20_open_module(can, s, 0x01, 250, 250)) {
+        return false;
+    }
 
     /* Step 3: StartDiagnosticSession 0x89 */
     const uint8_t sess_req[2] = { 0x10, 0x89 };

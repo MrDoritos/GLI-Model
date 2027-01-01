@@ -19,6 +19,7 @@ import { MountainTrack } from './world/MountainTrack.ts';
 import { InfiniteWorld } from './world/InfiniteWorld.ts';
 import { CameraRig } from './camera/CameraRig.ts';
 import { InputController, type GamepadPedalMode } from './input/InputController.ts';
+import { ForceFeedbackController } from './input/ForceFeedback.ts';
 import { SoundEngine } from './audio/SoundEngine.ts';
 import { Hud } from './ui/Hud.ts';
 import { TuningScreen } from './ui/TuningScreen.ts';
@@ -222,6 +223,8 @@ async function main(): Promise<void> {
     graphicsPreset: activeGraphicsPreset,
     engineAnimMode: activeEngineAnimMode,
     gamepadPedalMode: activePadMode,
+    wheelCalibration: input.getWheelCalibration(),
+    ffbSettings: ffb.getSettings(),
     touchSteerMode: activeTouchSteerMode,
     cockpitFovDeg: activeCockpitFovDeg,
     invertCameraLook: activeInvertCameraLook,
@@ -357,6 +360,58 @@ async function main(): Promise<void> {
   if (storedCfg?.gamepadPedalMode) {
     activePadMode = storedCfg.gamepadPedalMode;
     input.setGamepadPedalMode(activePadMode);
+    for (const b of Array.from(document.querySelectorAll('#pad-pedal-modes .chip-btn')) as HTMLButtonElement[]) {
+      b.classList.toggle('active', b.dataset.padmode === activePadMode);
+    }
+  }
+  input.setWheelCalChangeListener(() => {
+    scheduleSave();
+  });
+  const wheelCalUi = hud.wireWheelCalibration({
+    onAdvance: () => input.advanceWheelCalibration(),
+    onReset: () => {
+      input.setWheelCalibration(null);
+      wheelCalUi.setValues(input.getWheelDeadzone(), input.getBrakeCurve());
+      scheduleSave();
+    },
+    onDeadzone: (dz) => input.setWheelDeadzone(dz),
+    onBrakeCurve: (curve) => input.setBrakeCurve(curve),
+  });
+  if (storedCfg?.wheelCalibration) {
+    input.setWheelCalibration(storedCfg.wheelCalibration);
+    wheelCalUi.setStatus(input.getWheelCalStatus());
+  }
+  wheelCalUi.setValues(input.getWheelDeadzone(), input.getBrakeCurve());
+
+  let ffbUi: ReturnType<typeof hud.wireForceFeedback> | null = null;
+  const ffb = new ForceFeedbackController((msg, connected) => {
+    ffbUi?.setStatus(msg, connected);
+  });
+  if (storedCfg?.ffbSettings) {
+    ffb.setSettings(storedCfg.ffbSettings);
+  }
+  ffbUi = hud.wireForceFeedback({
+    onToggle: () => {
+      if (ffb.isConnected()) void ffb.disconnect();
+      else void ffb.connect();
+    },
+    onSpring: (val01) => {
+      ffb.setSettings({ centerSpring: val01 });
+      scheduleSave();
+    },
+    onStrength: (val01) => {
+      ffb.setSettings({ strength: val01 });
+      scheduleSave();
+    },
+    onInvert: (invert) => {
+      ffb.setSettings({ invert });
+      scheduleSave();
+    },
+  });
+  const initFfb = ffb.getSettings();
+  ffbUi.setValues(initFfb.centerSpring, initFfb.strength, initFfb.invert);
+  if (!ffb.isSupported()) {
+    ffbUi.setStatus('WebHID unavailable — use Chrome or Edge for G29 FFB', false);
   }
 
   const applyShadowQuality = (preset: GraphicsPreset) => {
@@ -643,6 +698,8 @@ async function main(): Promise<void> {
     );
     hud.update(baseTelemetry);
     sound.update(rawDt, baseTelemetry);
+    const frontGrounded = Boolean(baseTelemetry.wheels.FL.grounded || baseTelemetry.wheels.FR.grounded);
+    ffb.update(rawDt, ctrl.steer, baseTelemetry.speedMs, baseTelemetry.latG, frontGrounded);
 
     if (activeTrack === 'banked') {
       hud.updateLapTimer(bankedTrack.updateLapTimer(rawDt, baseTelemetry.x, baseTelemetry.z));

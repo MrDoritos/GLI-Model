@@ -1,6 +1,7 @@
 #include "gps_m10.h"
 #include "app_state.h"
 #include "board_config.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -12,6 +13,28 @@
 static const char *TAG = "gps_m10";
 
 #if GPS_ENABLED
+
+/* ---- 1 PPS Hardware Timestamp ISR (GPIO42, high-Z falling edge — active-LOW pulse) ---- */
+static portMUX_TYPE s_pps_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint64_t s_pps_last_us = 0;
+static volatile uint32_t s_pps_period_us = 0;
+static volatile uint32_t s_pps_count = 0;
+static volatile bool     s_pps_pending = false;
+
+static void IRAM_ATTR gps_pps_isr(void *arg) {
+    (void)arg;
+    uint64_t t_us = (uint64_t)esp_timer_get_time();
+    portENTER_CRITICAL_ISR(&s_pps_mux);
+    uint64_t prev = s_pps_last_us;
+    uint64_t dt = (prev > 0 && t_us > prev) ? (t_us - prev) : 0;
+    if (prev == 0 || dt >= 200000ULL) { /* reject <200 ms bounce/glitches */
+        s_pps_last_us = t_us;
+        s_pps_period_us = (dt > 0 && dt < 10000000ULL) ? (uint32_t)dt : 0;
+        s_pps_count++;
+        s_pps_pending = true;
+    }
+    portEXIT_CRITICAL_ISR(&s_pps_mux);
+}
 
 /* UBX protocol framing */
 static void ubx_send(const uint8_t cls, const uint8_t id, const uint8_t *payload, uint16_t len) {
@@ -231,6 +254,20 @@ void gps_m10_task(void *arg) {
     ESP_LOGI(TAG, "SEQuRE M10-25Q GPS started on UART1 (TX=GPIO%d -> RX, RX=GPIO%d <- TX)",
              GPS_TX_GPIO, GPS_RX_GPIO);
 
+    /* Reset GPIO42 (MTMS) cleanly to plain high-Z falling-edge input (active-LOW M10 TIMEPULSE) */
+    gpio_reset_pin(GPS_PPS_GPIO);
+    gpio_config_t pps_io = {
+        .pin_bit_mask = (1ULL << GPS_PPS_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .intr_type = GPIO_INTR_NEGEDGE,
+    };
+    gpio_config(&pps_io);
+    gpio_isr_handler_add(GPS_PPS_GPIO, gps_pps_isr, NULL);
+    ESP_LOGI(TAG, "GPS PPS interrupt armed on GPIO%d (falling edge, high-Z, level=%d)",
+             GPS_PPS_GPIO, gpio_get_level(GPS_PPS_GPIO));
+
     app_state_lock();
     app_state_mut()->gps.state = SUBSYS_NO_DATA;
     snprintf(app_state_mut()->gps.detail, 24, "PROBE UART1");
@@ -257,6 +294,41 @@ void gps_m10_task(void *arg) {
     while (1) {
         int n = uart_read_bytes(GPS_UART_PORT, rxbuf, sizeof(rxbuf), pdMS_TO_TICKS(25));
         uint64_t now = esp_timer_get_time();
+
+        /* Log any newly captured GPS 1 PPS rising edge with exact ISR microsecond timestamp */
+        if (s_pps_pending) {
+            uint64_t p_ts = 0;
+            uint32_t p_dt = 0, p_cnt = 0;
+            portENTER_CRITICAL(&s_pps_mux);
+            p_ts = s_pps_last_us;
+            p_dt = s_pps_period_us;
+            p_cnt = s_pps_count;
+            s_pps_pending = false;
+            portEXIT_CRITICAL(&s_pps_mux);
+
+            log_record_t prec = {
+                .t_us = p_ts,
+                .type = REC_PPS,
+                .gps_ms = p_dt,
+            };
+            log_ring_push(&prec);
+
+            app_state_lock();
+            telemetry_snapshot_t *pst = app_state_mut();
+            pst->gps_pps_count = p_cnt;
+            pst->gps_pps_period_us = p_dt;
+            pst->gps_pps_last_us = p_ts;
+            app_state_unlock();
+
+            if (p_dt > 0) {
+                int32_t err_us = (int32_t)p_dt - 1000000;
+                ESP_LOGI(TAG, "PPS #%lu: dt=%luus (err=%+ldus)",
+                         (unsigned long)p_cnt, (unsigned long)p_dt, (long)err_us);
+            } else {
+                ESP_LOGI(TAG, "PPS #%lu: edge locked @ %llu us",
+                         (unsigned long)p_cnt, (unsigned long long)p_ts);
+            }
+        }
 
         if (n > 0) {
             last_rx_us = now;
@@ -462,9 +534,10 @@ void gps_m10_task(void *arg) {
                 ubx_send(0x01, 0x35, NULL, 0); /* Poll UBX-NAV-SAT every 2 s for live OLED bars */
             }
             if (st->gps_fix_type >= 2 && (now - st->gps_last_us) < 1500000ULL) {
-                ESP_LOGI(TAG, "LIVE GPS: %uD SATS=%u hAcc=%.1fm SPD=%.1fkm/h ALT=%.1fm HDG=%.1f RATE=%luHZ UTC=%04u-%02u-%02uT%02u:%02u:%02uZ(v=0x%02X)",
+                ESP_LOGI(TAG, "LIVE GPS: %uD SATS=%u hAcc=%.1fm SPD=%.1fkm/h ALT=%.1fm HDG=%.1f RATE=%luHZ PPS=%lu UTC=%04u-%02u-%02uT%02u:%02u:%02uZ(v=0x%02X)",
                          st->gps_fix_type >= 3 ? 3u : 2u, st->gps_sats, pvt_hacc_mm * 0.001f,
                          st->gps_speed_kph, st->gps_alt_m, st->gps_heading_deg, (unsigned long)pvt_count,
+                         (unsigned long)st->gps_pps_count,
                          pvt_year, pvt_mon, pvt_day, pvt_hr, pvt_min, pvt_sec, pvt_valid);
             } else if (byte_count > 0) {
                 ESP_LOGI(TAG, "GPS: fix=%u sats=%u pvt=%luHZ rx=%luB/s baud=%lu itow=%lums UTC=%04u-%02u-%02uT%02u:%02u:%02uZ(v=0x%02X) hAcc=%.0fm",

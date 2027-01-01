@@ -8,13 +8,15 @@
 static const char *TAG = "ism330dhcx";
 
 /* ST ISM330DHCX Register Map (DS13012) */
-#define REG_WHO_AM_I     0x0F
-#define REG_CTRL1_XL     0x10
-#define REG_CTRL2_G      0x11
-#define REG_CTRL3_C      0x12
-#define REG_CTRL8_XL     0x17
-#define REG_STATUS_REG   0x1E
-#define REG_OUT_TEMP_L   0x20
+#define REG_DRDY_PULSE_CFG 0x0B
+#define REG_INT1_CTRL      0x0D
+#define REG_WHO_AM_I       0x0F
+#define REG_CTRL1_XL       0x10
+#define REG_CTRL2_G        0x11
+#define REG_CTRL3_C        0x12
+#define REG_CTRL8_XL       0x17
+#define REG_STATUS_REG     0x1E
+#define REG_OUT_TEMP_L     0x20
 
 #define WHO_AM_I_EXPECTED 0x6B
 
@@ -66,7 +68,9 @@ static esp_err_t try_probe_addr(ism330dhcx_t *imu, i2c_master_bus_handle_t bus, 
     vTaskDelay(pdMS_TO_TICKS(20));
 
     err = reg_write(dev, REG_CTRL3_C, CTRL3_C_CFG);
-    if (err == ESP_OK) err = reg_write(dev, REG_CTRL8_XL, 0x00); /* XL_FS_MODE=0 (01 = ±16g) */
+    if (err == ESP_OK) err = reg_write(dev, REG_CTRL8_XL, 0x00);       /* XL_FS_MODE=0 (01 = ±16g) */
+    if (err == ESP_OK) err = reg_write(dev, REG_DRDY_PULSE_CFG, 0x80); /* DRDY_PULSED=1 (75 us active-HIGH) */
+    if (err == ESP_OK) err = reg_write(dev, REG_INT1_CTRL, 0x01);      /* INT1_DRDY_XL @ 416 Hz */
     if (err == ESP_OK) err = reg_write(dev, REG_CTRL1_XL, CTRL1_XL_VAL);
     if (err == ESP_OK) err = reg_write(dev, REG_CTRL2_G,  CTRL2_G_VAL);
     if (err != ESP_OK) {
@@ -77,7 +81,7 @@ static esp_err_t try_probe_addr(ism330dhcx_t *imu, i2c_master_bus_handle_t bus, 
     imu->dev = dev;
     imu->addr = addr;
     imu->ready = true;
-    ESP_LOGI(TAG, "ISM330DHCX online at 0x%02X (WHO_AM_I=0x6B, 416 Hz, ±16g / ±500 dps)", addr);
+    ESP_LOGI(TAG, "ISM330DHCX online at 0x%02X (WHO_AM_I=0x6B, 416 Hz, ±16g / ±500 dps, INT1 DRDY pulsed)", addr);
     return ESP_OK;
 }
 
@@ -90,20 +94,13 @@ esp_err_t ism330dhcx_init(ism330dhcx_t *imu, i2c_master_bus_handle_t bus) {
     return try_probe_addr(imu, bus, ISM330_ADDR_ALT);
 }
 
-esp_err_t ism330dhcx_read(ism330dhcx_t *imu, ism330dhcx_sample_t *out) {
+esp_err_t ism330dhcx_read_burst(ism330dhcx_t *imu, ism330dhcx_sample_t *out) {
     if (!imu || !imu->ready || !imu->dev || !out) return ESP_ERR_INVALID_STATE;
     out->valid = false;
 
-    uint8_t status = 0;
-    esp_err_t err = reg_read(imu->dev, REG_STATUS_REG, &status, 1);
-    if (err != ESP_OK) return err;
-    if ((status & 0x03) == 0) {
-        return ESP_OK; /* no new accel/gyro sample yet */
-    }
-
     /* Contiguous 14-byte burst: TEMP(2) + GYRO XYZ(6) + ACCEL XYZ(6) */
     uint8_t raw[14] = { 0 };
-    err = reg_read(imu->dev, REG_OUT_TEMP_L, raw, sizeof(raw));
+    esp_err_t err = reg_read(imu->dev, REG_OUT_TEMP_L, raw, sizeof(raw));
     if (err != ESP_OK) return err;
 
     int16_t rt = (int16_t)((raw[1]  << 8) | raw[0]);
@@ -123,6 +120,19 @@ esp_err_t ism330dhcx_read(ism330dhcx_t *imu, ism330dhcx_sample_t *out) {
     out->az_g   = (float)az * ISM330_G_PER_LSB;
     out->valid  = true;
     return ESP_OK;
+}
+
+esp_err_t ism330dhcx_read(ism330dhcx_t *imu, ism330dhcx_sample_t *out) {
+    if (!imu || !imu->ready || !imu->dev || !out) return ESP_ERR_INVALID_STATE;
+    out->valid = false;
+
+    uint8_t status = 0;
+    esp_err_t err = reg_read(imu->dev, REG_STATUS_REG, &status, 1);
+    if (err != ESP_OK) return err;
+    if ((status & 0x03) == 0) {
+        return ESP_OK; /* no new accel/gyro sample yet */
+    }
+    return ism330dhcx_read_burst(imu, out);
 }
 
 void ism330dhcx_deinit(ism330dhcx_t *imu) {

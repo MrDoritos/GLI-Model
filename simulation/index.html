@@ -231,14 +231,47 @@
               <output id="val-sway-r">11 kN/m</output>
             </label>
 
-            <div class="tuning-section-label">Joystick / Gamepad Pedals</div>
+            <div class="tuning-section-label">Wheel / Gamepad Pedals</div>
             <div class="chip-row" id="pad-pedal-modes">
               <button type="button" class="chip-btn active" data-padmode="auto">Auto</button>
               <button type="button" class="chip-btn" data-padmode="triggers">Triggers</button>
               <button type="button" class="chip-btn" data-padmode="stick">Stick Y</button>
-              <button type="button" class="chip-btn" data-padmode="pedals">Pedals</button>
+              <button type="button" class="chip-btn" data-padmode="pedals">Wheel / Pedals</button>
             </div>
+            <div class="chip-row" id="wheel-cal-controls" style="margin-top: 4px;">
+              <button type="button" class="chip-btn" id="btn-wheel-cal">Calibrate Wheel &amp; Pedals</button>
+              <button type="button" class="chip-btn" id="btn-wheel-cal-reset">Reset Cal</button>
+            </div>
+            <label class="slider-row" id="wheel-dz-row">
+              <span>Wheel Deadzone</span>
+              <input type="range" id="tune-wheel-dz" min="0.00" max="0.05" step="0.002" value="0.004" />
+              <output id="val-wheel-dz">0.4%</output>
+            </label>
+            <label class="slider-row" id="wheel-brk-curve-row">
+              <span>Brake Curve</span>
+              <input type="range" id="tune-brake-curve" min="0.60" max="2.20" step="0.05" value="1.00" />
+              <output id="val-brake-curve">1.00</output>
+            </label>
+            <div class="pad-readout" id="wheel-cal-status">Auto-detects Logitech G29/G920/G923, Thrustmaster &amp; Fanatec</div>
             <div class="pad-readout" id="pad-live-readout">No gamepad connected</div>
+            <div class="tuning-section-label" style="margin-top: 6px;">Force Feedback · Logitech G29 (WebHID)</div>
+            <div class="chip-row">
+              <button type="button" class="chip-btn" id="btn-ffb-toggle">Enable FFB (G29)</button>
+              <label class="toggle-check" style="margin: 0;">
+                <input type="checkbox" id="chk-ffb-invert" /> Invert FFB
+              </label>
+            </div>
+            <label class="slider-row">
+              <span>Center Spring</span>
+              <input type="range" id="tune-ffb-spring" min="0" max="100" step="2" value="50" />
+              <output id="val-ffb-spring">50%</output>
+            </label>
+            <label class="slider-row">
+              <span>FFB Strength</span>
+              <input type="range" id="tune-ffb-strength" min="0" max="100" step="2" value="55" />
+              <output id="val-ffb-strength">55%</output>
+            </label>
+            <div class="pad-readout" id="ffb-status">Not connected — click Enable FFB (Chrome/Edge)</div>
 
             <div class="tuning-section-label">Engine · 2.0T FSI BPY</div>
             <div class="chip-row" id="engine-presets">

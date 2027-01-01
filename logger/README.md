@@ -78,7 +78,8 @@ logger/
 - [x] **Internal `TWAI` + `Diymore SN65HVD230 (VP230)` verified live on `MED9.1` (`3C0 907 115 S`)** — **`30–31 Hz` TP 2.0 Turbo w/ SD (`34 Hz` solo), `E=00`**, `SPI3` now dedicated solely to MicroSD.
 - [x] **`SEQuRE M10-25Q` `10 Hz` GPS verified live** — `UBX-MON-VER`: `ROM SPG 5.10 (7b202e)` / `HW 000A0000` / `PROTVER 34.10`; **`3D FIX` (`6–7` used / `13–17` tracked, `hAcc = 1.1 m`, `10 Hz`, UTC `v=0x07`)** + **OLED Page 4 GPS Debug Screen**. *(Note: `UBX-MGA-DBD` and `UBX-MON-RF` return `0` data frames on this module — removed `MGA-DBD` polling.)*
 - [x] Render live telemetry + `CAN` / `SD` health badges on the `128×128` RGB display (**5-page** `SSD1351` UI: **Blocks** default, **Drive**, **G-Meter**, **Diag**, **GPS Debug**).
-- [x] **Wi-Fi SoftAP phone web UI** (`GLI-Logger` / `mk5gli20t` → `http://192.168.4.1`): Core+Carousel selector, 135-group KWP catalog with presets/export/import, DTC read/clear/save/CSV export.
+- [x] **Wi-Fi SoftAP phone web UI** (`GLI-Logger` / `mk5gli20t` → `http://gli.log` / `192.168.4.1`): 6-tab offline UI (`Live`, `Charts`, `GPS`, `Blocks`, `DTCs`, `Diag`) with SD card log downloads (`/api/logs`, `/api/logs/dl`), Core+Carousel selector, 135-group KWP catalog, and DTC manager.
+- [x] **One-shot boot `17-Instruments` (`0x17`, Group `002`) query** (`≤ 180 ms` bench timeout, clean `0xA8` disconnect) + **`SSD1351` cold power-on fix** (rail settle + reset pulse + late wake).
 - [x] Passively sniff VCDS reading `01-Engine` blocks (`002`, `115`, `118`) + **Turbo Mode** (`83 03 ...` → `2.0×` faster polling!) — full blueprint saved to [`TP20_MED91.md`](TP20_MED91.md).
 
 ### Phase 3 — First In-Car Drive Test (`120 Ω = OFF!`)

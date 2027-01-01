@@ -88,29 +88,14 @@ static void send_data(const void *data, size_t len) {
     }
 }
 
-esp_err_t ssd1351_init(spi_host_device_t host) {
-    gpio_config_t io = {
-        .pin_bit_mask = (1ULL << DISP_DC_GPIO) | (1ULL << DISP_RST_GPIO),
-        .mode = GPIO_MODE_OUTPUT,
-    };
-    gpio_config(&io);
-
-    spi_device_interface_config_t dev_cfg = {
-        .clock_speed_hz = DISP_SPI_CLOCK_HZ,
-        .mode = 0,
-        .spics_io_num = DISP_CS_GPIO,
-        .queue_size = 2,
-    };
-    esp_err_t err = spi_bus_add_device(host, &dev_cfg, &s_spi);
-    if (err != ESP_OK) return err;
-
-    /* Hardware reset */
+static void ssd1351_hw_reset_and_init(void) {
+    gpio_set_level(DISP_DC_GPIO, 1);
     gpio_set_level(DISP_RST_GPIO, 1);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(180));
     gpio_set_level(DISP_RST_GPIO, 0);
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(50));
     gpio_set_level(DISP_RST_GPIO, 1);
-    vTaskDelay(pdMS_TO_TICKS(120));
+    vTaskDelay(pdMS_TO_TICKS(180));
 
     /* SSD1351 init sequence (Waveshare 1.5" 128x128 RGB565 OLED) */
     const uint8_t unlock1 = 0x12, unlock2 = 0xB1, remaps = 0x74, start_ln = 0x00, offset = 0x00;
@@ -121,6 +106,7 @@ esp_err_t ssd1351_init(spi_host_device_t host) {
     send_cmd(0xFD); send_data(&unlock1, 1);
     send_cmd(0xFD); send_data(&unlock2, 1);
     send_cmd(0xAE);                         /* display off */
+    vTaskDelay(pdMS_TO_TICKS(15));
     send_cmd(0xB3); send_data(&clk, 1);     /* clock div */
     send_cmd(0xCA); send_data(&mux, 1);     /* mux ratio 128 */
     send_cmd(0xA0); send_data(&remaps, 1);  /* 16-bit RGB565 color depth */
@@ -136,9 +122,39 @@ esp_err_t ssd1351_init(spi_host_device_t host) {
     send_cmd(0xC1); send_data(cont_abc, 3);
     send_cmd(0xC7); send_data(&cont_m, 1);
     send_cmd(inv);                          /* normal display */
-    send_cmd(0xAF);                         /* display on */
 
+    /* Clear GRAM before turning the panel on so cold power-up shows no static */
     memset(s_fb, 0, sizeof(s_fb));
+    const uint8_t col_addr[2] = { 0, SSD1351_WIDTH - 1 };
+    const uint8_t row_addr[2] = { 0, SSD1351_HEIGHT - 1 };
+    send_cmd(0x15); send_data(col_addr, 2);
+    send_cmd(0x75); send_data(row_addr, 2);
+    send_cmd(0x5C); send_data(s_fb, sizeof(s_fb));
+
+    send_cmd(0xAF);                         /* display on */
+    vTaskDelay(pdMS_TO_TICKS(25));
+    send_cmd(0xAF);                         /* redundant wake for slow OLED boost ramp */
+}
+
+esp_err_t ssd1351_init(spi_host_device_t host) {
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << DISP_DC_GPIO) | (1ULL << DISP_RST_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&io);
+    gpio_set_level(DISP_DC_GPIO, 1);
+    gpio_set_level(DISP_RST_GPIO, 1);
+
+    spi_device_interface_config_t dev_cfg = {
+        .clock_speed_hz = DISP_SPI_CLOCK_HZ,
+        .mode = 0,
+        .spics_io_num = DISP_CS_GPIO,
+        .queue_size = 2,
+    };
+    esp_err_t err = spi_bus_add_device(host, &dev_cfg, &s_spi);
+    if (err != ESP_OK) return err;
+
+    ssd1351_hw_reset_and_init();
     ESP_LOGI(TAG, "SSD1351 128x128 OLED initialized @ %d MHz", DISP_SPI_CLOCK_HZ / 1000000);
     return ESP_OK;
 }
@@ -594,7 +610,15 @@ void ssd1351_task(void *arg) {
     (void)arg;
     telemetry_snapshot_t snap;
     const TickType_t period = pdMS_TO_TICKS(1000 / DISP_REFRESH_HZ);
+    bool post_boot_reinit = false;
     while (1) {
+        /* One-shot full hardware reset + re-init ~2.8 s after boot (after Wi-Fi phy_init / SD / GPS spikes settle).
+         * Matches pressing the MCU RESET button automatically on every cold power-on! */
+        if (!post_boot_reinit && s_spi && esp_timer_get_time() >= 2800000ULL) {
+            post_boot_reinit = true;
+            ssd1351_hw_reset_and_init();
+            ESP_LOGI(TAG, "SSD1351 post-boot cold-rail re-init done");
+        }
         app_state_get(&snap);
         ssd1351_render_telemetry(&snap);
         vTaskDelay(period);

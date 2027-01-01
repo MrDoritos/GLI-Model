@@ -120,6 +120,13 @@ static size_t format_record(const log_record_t *r, char *buf, size_t cap) {
             (unsigned long long)r->t_us, (unsigned long)r->seq,
             r->speed_kph, r->gps_lat_deg, r->gps_lon_deg, (unsigned long)r->gps_ms);
     }
+    if (r->type == REC_PPS) {
+        /* 24 columns exact: gps_ms col carries measured inter-PPS interval in microseconds */
+        return (size_t)snprintf(buf, cap,
+            "%llu,%lu,PPS,,,,,,,,,,,,,,0,,,%lu,,,,\n",
+            (unsigned long long)r->t_us, (unsigned long)r->seq,
+            (unsigned long)r->gps_ms);
+    }
     if (r->type == REC_KWP) {
         uint8_t mask = (uint8_t)((r->can_dlc >> 4) & 0x0F);
         if (mask == 0) mask = 0x0F;
@@ -164,6 +171,7 @@ void sd_logger_task(void *arg) {
     uint64_t last_flush_us = esp_timer_get_time();
     uint64_t last_fsync_us = last_flush_us;
     uint64_t last_retry_us = 0;
+    bool cluster_logged = false;
 
     while (1) {
         uint64_t now = esp_timer_get_time();
@@ -203,6 +211,7 @@ void sd_logger_task(void *arg) {
                         fsync(fileno(fp));
                         app_spi3_unlock();
                         sd.bytes_written += (uint32_t)hl;
+                        cluster_logged = false;
 
                         app_state_lock();
                         telemetry_snapshot_t *st = app_state_mut();
@@ -227,6 +236,23 @@ void sd_logger_task(void *arg) {
             while (log_ring_pop(&drop_rec)) {}
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
+        }
+
+        /* One-shot stamp of boot 17-Instruments reading once both SD & cluster are ready */
+        if (!cluster_logged && fp && !app_sd_is_paused()) {
+            telemetry_snapshot_t csnap;
+            app_state_get(&csnap);
+            if (csnap.cluster_valid) {
+                char cline[160];
+                int cl = snprintf(cline, sizeof(cline),
+                    "# cluster: odo_km=%.1f,fuel_L=%.1f,fuel_kg=%.2f,fuel_ohm=%.1f,raw=%s\n",
+                    csnap.odo_km, csnap.fuel_liters, csnap.fuel_mass_kg, csnap.fuel_ohm, csnap.cluster_raw);
+                if (cl > 0 && batch_len + (size_t)cl < sizeof(s_batch)) {
+                    memcpy(s_batch + batch_len, cline, (size_t)cl);
+                    batch_len += (size_t)cl;
+                    cluster_logged = true;
+                }
+            }
         }
 
         /* Pop records into 4 KB batch buffer */

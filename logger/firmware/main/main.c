@@ -280,15 +280,48 @@ void app_trigger_sync_mark(void) {
     ESP_LOGI(TAG, "SYNC MARK #%lu @ %llu us", (unsigned long)s_state.mark_count, (unsigned long long)now);
 }
 
-/* ---- Core 1 Task: ISM330DHCX 6-DoF @ 416 Hz (Qwiic I2C0) with graceful missing/retry ---- */
+/* ---- Core 1 Task: ISM330DHCX 6-DoF @ 416 Hz (Qwiic I2C0 + INT1 DRDY ISR w/ poll fallback) ---- */
+static portMUX_TYPE s_imu_irq_mux = portMUX_INITIALIZER_UNLOCKED;
+static TaskHandle_t s_imu_task_handle = NULL;
+static volatile uint64_t s_imu_irq_ts_us = 0;
+static volatile uint32_t s_imu_irq_total = 0;
+
+static void IRAM_ATTR imu_int1_isr(void *arg) {
+    (void)arg;
+    uint64_t ts = (uint64_t)esp_timer_get_time();
+    portENTER_CRITICAL_ISR(&s_imu_irq_mux);
+    s_imu_irq_ts_us = ts;
+    s_imu_irq_total++;
+    portEXIT_CRITICAL_ISR(&s_imu_irq_mux);
+    BaseType_t hpw = pdFALSE;
+    if (s_imu_task_handle) {
+        vTaskNotifyGiveFromISR(s_imu_task_handle, &hpw);
+        if (hpw) portYIELD_FROM_ISR();
+    }
+}
+
 static void imu_task(void *arg) {
     i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)arg;
     ism330dhcx_t imu = { 0 };
     uint64_t last_retry_us = 0;
     uint64_t rate_window_us = esp_timer_get_time();
     uint32_t rate_count = 0;
+    uint32_t irq_count = 0;
     int err_streak = 0;
-    TickType_t last_wake = xTaskGetTickCount();
+
+    s_imu_task_handle = xTaskGetCurrentTaskHandle();
+
+    /* Configure IMU INT1 (GPIO6) active-HIGH rising-edge DRDY interrupt with pull-down */
+    gpio_config_t int_io = {
+        .pin_bit_mask = (1ULL << IMU_INT1_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .intr_type = GPIO_INTR_POSEDGE,
+    };
+    gpio_config(&int_io);
+    gpio_isr_handler_add(IMU_INT1_GPIO, imu_int1_isr, NULL);
+    ESP_LOGI(TAG, "IMU INT1 DRDY interrupt armed on GPIO%d (rising edge, poll fallback enabled)", IMU_INT1_GPIO);
 
     while (1) {
         uint64_t now = esp_timer_get_time();
@@ -301,12 +334,14 @@ static void imu_task(void *arg) {
                     snprintf(s_state.imu.detail, 24, "ISM330 0x%02X", imu.addr);
                     app_state_unlock();
                     err_streak = 0;
-                    last_wake = xTaskGetTickCount();
+                    ulTaskNotifyTake(pdTRUE, 0); /* clear stale edge before first wait */
                 } else {
                     app_state_lock();
                     s_state.imu.state = SUBSYS_MISSING;
                     snprintf(s_state.imu.detail, 24, "NO 0x6B/0x6A");
                     s_state.imu_hz = 0;
+                    s_state.imu_int_hz = 0;
+                    s_state.imu_int_active = false;
                     app_state_unlock();
                 }
             }
@@ -314,15 +349,31 @@ static void imu_task(void *arg) {
             continue;
         }
 
+        /* Sleep zero-CPU until INT1 DRDY fires (10 ms timeout falls back cleanly to STATUS_REG poll) */
+        uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
+        uint64_t sample_ts = 0;
         ism330dhcx_sample_t smp = { 0 };
-        if (ism330dhcx_read(&imu, &smp) == ESP_OK) {
+        esp_err_t rerr;
+        if (notified > 0) {
+            portENTER_CRITICAL(&s_imu_irq_mux);
+            sample_ts = s_imu_irq_ts_us;
+            portEXIT_CRITICAL(&s_imu_irq_mux);
+            if (sample_ts == 0) sample_ts = esp_timer_get_time();
+            irq_count++;
+            rerr = ism330dhcx_read_burst(&imu, &smp);
+        } else {
+            sample_ts = esp_timer_get_time();
+            rerr = ism330dhcx_read(&imu, &smp);
+        }
+
+        if (rerr == ESP_OK) {
             err_streak = 0;
             if (smp.valid) {
                 rate_count++;
                 float g_horiz = sqrtf(smp.ax_g * smp.ax_g + smp.ay_g * smp.ay_g);
 
                 log_record_t rec = {
-                    .t_us = now,
+                    .t_us = sample_ts,
                     .type = REC_IMU,
                     .ax_g = smp.ax_g, .ay_g = smp.ay_g, .az_g = smp.az_g,
                     .gx_dps = smp.gx_dps, .gy_dps = smp.gy_dps, .gz_dps = smp.gz_dps,
@@ -339,11 +390,24 @@ static void imu_task(void *arg) {
                 s_state.gz_dps = smp.gz_dps;
                 s_state.imu_temp_c = smp.temp_c;
                 if (g_horiz > s_state.peak_g) s_state.peak_g = g_horiz;
-                s_state.imu_last_us = now;
-                if (now - rate_window_us >= 1000000ULL) {
+                s_state.imu_last_us = sample_ts;
+                if (sample_ts - rate_window_us >= 1000000ULL) {
                     s_state.imu_hz = rate_count;
+                    s_state.imu_int_hz = irq_count;
+                    s_state.imu_int_active = (irq_count > 0);
+                    snprintf(s_state.imu.detail, 24,
+                             irq_count > 0 ? "ISM330 0x%02X IRQ" : "ISM330 0x%02X POLL",
+                             imu.addr);
+                    ESP_LOGI(TAG, "IMU: %luHZ (%s %luHZ) ax=%+.3f ay=%+.3f az=%+.3f gx=%+.1f gy=%+.1f gz=%+.1f T=%.1fC",
+                             (unsigned long)rate_count,
+                             irq_count > 0 ? "INT1" : "POLL",
+                             (unsigned long)irq_count,
+                             smp.ax_g, smp.ay_g, smp.az_g,
+                             smp.gx_dps, smp.gy_dps, smp.gz_dps,
+                             smp.temp_c);
                     rate_count = 0;
-                    rate_window_us = now;
+                    irq_count = 0;
+                    rate_window_us = sample_ts;
                 }
                 app_state_unlock();
             }
@@ -354,10 +418,10 @@ static void imu_task(void *arg) {
             s_state.imu.state = SUBSYS_ERROR;
             snprintf(s_state.imu.detail, 24, "I2C LOST");
             s_state.imu_hz = 0;
+            s_state.imu_int_hz = 0;
+            s_state.imu_int_active = false;
             app_state_unlock();
         }
-
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(2)); /* poll ~500 Hz, gated on 416 Hz XLDA/GDA */
     }
 }
 
@@ -515,6 +579,33 @@ static void can_task(void *arg) {
 
         /* ---- Native VW TP 2.0 + Turbo Mode active polling (002, 115, 118) ---- */
         if (use_tp20) {
+            static bool s_cluster_tried = false;
+            static bool s_raw_logged[256] = { false };
+            /* Wait until >= 5 s post-boot before one-shot 17-Instruments (0x17 G002) query so gateway is settled */
+            if (!s_cluster_tried && esp_timer_get_time() >= 5000000ULL) {
+                s_cluster_tried = true;
+                if (tp20.connected) {
+                    app_tp20_txn_lock();
+                    tp20_close(&can, &tp20);
+                    app_tp20_txn_unlock();
+                }
+                float odo_km = 0.0f, fuel_l = 0.0f, fuel_ohm = 0.0f;
+                char raw[48] = "";
+                app_tp20_txn_lock();
+                bool cok = tp20_read_cluster_info(&can, &odo_km, &fuel_l, &fuel_ohm, raw, sizeof(raw));
+                app_tp20_txn_unlock();
+                if (cok) {
+                    app_state_lock();
+                    s_state.cluster_valid = true;
+                    s_state.odo_km = odo_km;
+                    s_state.fuel_liters = fuel_l;
+                    s_state.fuel_ohm = fuel_ohm;
+                    s_state.fuel_mass_kg = fuel_l * 0.745f;
+                    snprintf(s_state.cluster_raw, sizeof(s_state.cluster_raw), "%s", raw);
+                    app_state_unlock();
+                }
+                continue;
+            }
             if (!tp20.connected) {
                 app_tp20_txn_lock();
                 bool opened = tp20_open_engine(&can, &tp20, CAN_TP20_TURBO != 0);
@@ -722,6 +813,39 @@ static void can_task(void *arg) {
                 vTaskDelay(pdMS_TO_TICKS(2));
             }
             if (grp_res == TP20_RES_OK && rep.cell_count >= 1) {
+                if (!s_raw_logged[grp]) {
+                    s_raw_logged[grp] = true;
+                    ESP_LOGI(TAG, "RAW G%03u (%u): [0x%02X:%u,%u=%.3f] [0x%02X:%u,%u=%.3f] [0x%02X:%u,%u=%.3f] [0x%02X:%u,%u=%.3f]",
+                             grp, rep.cell_count,
+                             rep.cells[0].type, rep.cells[0].a, rep.cells[0].b, rep.cells[0].value,
+                             rep.cells[1].type, rep.cells[1].a, rep.cells[1].b, rep.cells[1].value,
+                             rep.cells[2].type, rep.cells[2].a, rep.cells[2].b, rep.cells[2].value,
+                             rep.cells[3].type, rep.cells[3].a, rep.cells[3].b, rep.cells[3].value);
+                    /* Store one-shot raw bytes in a TP20 record so offline tools can verify exact KWP scaling */
+                    log_record_t rraw = {
+                        .t_us = esp_timer_get_time(),
+                        .type = REC_TP20,
+                        .can_id = 0x1000u | grp,
+                        .can_dlc = 8,
+                    };
+                    for (uint8_t c = 0; c < 4 && c < rep.cell_count; c++) {
+                        rraw.can_data[c * 2]     = rep.cells[c].type;
+                        rraw.can_data[c * 2 + 1] = rep.cells[c].a;
+                    }
+                    log_ring_push(&rraw);
+                    /* Second frame carries (A, B) pairs for all 4 cells */
+                    log_record_t rrawb = {
+                        .t_us = rraw.t_us,
+                        .type = REC_TP20,
+                        .can_id = 0x2000u | grp,
+                        .can_dlc = 8,
+                    };
+                    for (uint8_t c = 0; c < 4 && c < rep.cell_count; c++) {
+                        rrawb.can_data[c * 2]     = rep.cells[c].a;
+                        rrawb.can_data[c * 2 + 1] = rep.cells[c].b;
+                    }
+                    log_ring_push(&rrawb);
+                }
                 grp_skip_until_us[grp] = 0;
                 tp20_fail_streak = 0;
                 rx_count++;
@@ -1160,6 +1284,12 @@ void app_main(void) {
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };
     gpio_config(&btn_io);
+
+    /* Shared GPIO ISR service for IMU INT1 (GPIO6) and GPS PPS (GPIO42) */
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "gpio_install_isr_service failed: %s", esp_err_to_name(isr_err));
+    }
 
     /* Init SPI2 (FSPI): Display (write-only unless SD_USE_SHARED_SPI2=1) */
     spi_bus_config_t disp_bus = {

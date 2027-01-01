@@ -24,7 +24,17 @@ import {
   INF_SHOULDER_HALF_WIDTH,
 } from '../world/InfiniteWorldMath.ts';
 import { assetUrl } from '../utils/assets.ts';
-import { createAxisCalibration, decodeGamepadInput } from '../input/InputController.ts';
+import {
+  createAxisCalibration,
+  createDefaultWheelCalibration,
+  decodeGamepadInput,
+  isSteeringWheelId,
+} from '../input/InputController.ts';
+import {
+  computeFfbTorque,
+  encodeLogitechConstantForce,
+  encodeLogitechSpringConfig,
+} from '../input/ForceFeedback.ts';
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) {
@@ -485,6 +495,121 @@ const ps3BHalfL2 = decodeGamepadInput(
 assert(
   ps3BRightStickRel.brake === 0 && ps3BHalfL2.brake > 0.35 && ps3BHalfL2.brake < 0.55,
   `PS3 6-axis Layout B ignores Right Stick X release & reads analog L2 on axis 4 (rel=${ps3BRightStickRel.brake}, halfL2=${ps3BHalfL2.brake.toFixed(2)})`,
+);
+
+// 14d. Logitech G29 / FFB wheel auto-detection, linear 1:1 steering, rubber-bumper brake & directSteering
+assert(
+  isSteeringWheelId('Logitech G29 Driving Force Racing Wheel (Vendor: 046d Product: c24f)') &&
+    isSteeringWheelId('Thrustmaster T300RS Racing Wheel') &&
+    isSteeringWheelId('FANATEC CSL DD') &&
+    !isSteeringWheelId('Sony PLAYSTATION(R)3 Controller'),
+  `Wheel ID auto-detection matches G29/T300/Fanatec and excludes PS3 gamepad`,
+);
+const calG29 = createAxisCalibration();
+const g29Id = 'Logitech G29 Driving Force Racing Wheel (Vendor: 046d Product: c24f)';
+const g29Rest = decodeGamepadInput(
+  { id: g29Id, axes: [0.0, 1.0, 1.0, 1.0], buttons: makePs3Btns(0, 0), mapping: '' },
+  'auto',
+  calG29,
+);
+const g29SmallSteer = decodeGamepadInput(
+  { id: g29Id, axes: [-0.02, 1.0, 0.0, 1.0], buttons: makePs3Btns(0, 0), mapping: '' },
+  'auto',
+  calG29,
+);
+assert(
+  g29Rest.directSteering && g29Rest.throttle === 0 && g29Rest.brake === 0 && g29Rest.steer === 0,
+  `G29 auto-mode rests cleanly at 0% with directSteering enabled`,
+);
+assert(
+  g29SmallSteer.steer > 0.015 && g29SmallSteer.steer < 0.018 && g29SmallSteer.throttle > 0.48 && g29SmallSteer.throttle < 0.52,
+  `G29 tiny center steer (-0.02 -> +${g29SmallSteer.steer.toFixed(4)}) is linear without 8% deadzone & half gas reads ~50% (${g29SmallSteer.throttle.toFixed(2)})`,
+);
+// Explicit calibration handling swapped G29 axes (Gas=A1, Brake=A2 w/ rubber bumper stopping at -0.70)
+const g29CustomCal = {
+  ...createDefaultWheelCalibration(g29Id),
+  wheelAxis: 0,
+  throttleAxis: 1,
+  throttleRest: 1.0,
+  throttleFull: -1.0,
+  brakeAxis: 2,
+  brakeRest: 1.0,
+  brakeFull: -0.70,
+  brakeCurve: 1.0,
+};
+const g29RubberFull = decodeGamepadInput(
+  { id: g29Id, axes: [0, 1.0, -0.70, 1.0], buttons: makePs3Btns(0, 0), mapping: '' },
+  'auto',
+  createAxisCalibration(),
+  1.45,
+  g29CustomCal,
+  true,
+);
+assert(
+  g29RubberFull.brake > 0.99 && g29RubberFull.throttle === 0,
+  `G29 calibrated rubber-bumper brake (-0.70) reaches 100% cleanly (brk=${g29RubberFull.brake.toFixed(3)})`,
+);
+// Verify directSteering bypasses gamepad speed-sensitive lock cut at highway speed (25 m/s)
+const wSimPad = new VehicleDynamics(cloneVehicleConfig(cfg));
+const wSimWheel = new VehicleDynamics(cloneVehicleConfig(cfg));
+wSimPad.vz = 25;
+wSimWheel.vz = 25;
+for (let i = 0; i < 60; i++) {
+  wSimPad.step(FIXED_DT, { throttle: 0, brake: 0, steer: 0.5, handbrake: 0, directSteering: false });
+  wSimWheel.step(FIXED_DT, { throttle: 0, brake: 0, steer: 0.5, handbrake: 0, directSteering: true });
+}
+const padDeg = Math.abs(wSimPad.getTelemetry().steerAngleDeg);
+const whlDeg = Math.abs(wSimWheel.getTelemetry().steerAngleDeg);
+assert(
+  whlDeg > 15.0 && whlDeg > padDeg * 3.0,
+  `directSteering keeps full 1:1 rack lock at 56 mph (wheel=${whlDeg.toFixed(1)}° vs gamepad=${padDeg.toFixed(1)}°)`,
+);
+
+// 14e. Logitech G29 WebHID Force Feedback torque & report encoding
+const ffbCfg = { strength: 0.6, centerSpring: 0.5, invert: false };
+const ffbLeft = computeFfbTorque(
+  { steerNorm: 0.5, steerVelNorm: 0, speedMs: 18, latG: 0, frontGrounded: true },
+  ffbCfg,
+);
+const ffbRight = computeFfbTorque(
+  { steerNorm: -0.5, steerVelNorm: 0, speedMs: 18, latG: 0, frontGrounded: true },
+  ffbCfg,
+);
+const ffbFast = computeFfbTorque(
+  { steerNorm: 0.5, steerVelNorm: 0, speedMs: 30, latG: 0, frontGrounded: true },
+  ffbCfg,
+);
+const ffbParked = computeFfbTorque(
+  { steerNorm: 0.5, steerVelNorm: 0, speedMs: 0, latG: 0, frontGrounded: true },
+  ffbCfg,
+);
+const ffbAir = computeFfbTorque(
+  { steerNorm: 0.5, steerVelNorm: 0, speedMs: 25, latG: 0, frontGrounded: false },
+  ffbCfg,
+);
+const ffbInv = computeFfbTorque(
+  { steerNorm: 0.5, steerVelNorm: 0, speedMs: 18, latG: 0, frontGrounded: true },
+  { ...ffbCfg, invert: true },
+);
+assert(
+  ffbLeft > 0.1 && ffbRight < -0.1 && Math.abs(ffbLeft + ffbRight) < 1e-6 && ffbInv === -ffbLeft,
+  `G29 FFB pulls back toward center symmetrically & respects invert (${ffbLeft.toFixed(3)} / ${ffbRight.toFixed(3)})`,
+);
+assert(
+  ffbFast > ffbParked && ffbParked === 0 && ffbAir === 0,
+  `G29 FFB is 0 at full stop & airborne, firms up with speed (park=${ffbParked.toFixed(3)}, air=${ffbAir.toFixed(3)}, fast=${ffbFast.toFixed(3)})`,
+);
+const cfZero = encodeLogitechConstantForce(0);
+const cfRight = encodeLogitechConstantForce(1);
+const cfLeft = encodeLogitechConstantForce(-1);
+const spCfg = encodeLogitechSpringConfig(0.5);
+assert(
+  cfZero.length === 7 && cfZero[0] === 0x11 && cfZero[2] === 128 && cfRight[2] === 255 && cfLeft[2] === 1,
+  `Logitech 7-byte constant-force report encoding valid (0->${cfZero[2]}, +1->${cfRight[2]}, -1->${cfLeft[2]})`,
+);
+assert(
+  spCfg.length === 7 && spCfg[0] === 0xfe && spCfg[1] === 0x0d && spCfg[4] > 120 && spCfg[4] < 135,
+  `Logitech 7-byte hardware autocenter spring encoding valid (clip=${spCfg[4]})`,
 );
 
 // 15. Simulated DQ250 DSG vs 02Q 6MT (faster shifts, boost retention, launch control, D/S/M)

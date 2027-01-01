@@ -962,6 +962,118 @@ export class Hud {
     }
   }
 
+  public wireWheelCalibration(callbacks: {
+    onAdvance: () => { step: string; status: string };
+    onReset: () => void;
+    onDeadzone: (dz: number) => void;
+    onBrakeCurve: (curve: number) => void;
+  }): { setStatus: (text: string) => void; setValues: (dz: number, curve: number) => void } {
+    const btnCal = document.getElementById('btn-wheel-cal') as HTMLButtonElement | null;
+    const btnRst = document.getElementById('btn-wheel-cal-reset') as HTMLButtonElement | null;
+    const elDz = document.getElementById('tune-wheel-dz') as HTMLInputElement | null;
+    const vDz = document.getElementById('val-wheel-dz');
+    const elBrk = document.getElementById('tune-brake-curve') as HTMLInputElement | null;
+    const vBrk = document.getElementById('val-brake-curve');
+    const statusEl = document.getElementById('wheel-cal-status');
+
+    const updateBtn = (step: string) => {
+      if (!btnCal) return;
+      if (step === 'rest' || step === 'throttle') {
+        btnCal.textContent = 'Next';
+        btnCal.classList.add('active');
+      } else if (step === 'brake') {
+        btnCal.textContent = 'Finish & Save';
+        btnCal.classList.add('active');
+      } else {
+        btnCal.textContent = 'Calibrate Wheel & Pedals';
+        btnCal.classList.remove('active');
+      }
+    };
+
+    btnCal?.addEventListener('click', () => {
+      const res = callbacks.onAdvance();
+      updateBtn(res.step);
+      if (statusEl) statusEl.textContent = res.status;
+    });
+    btnRst?.addEventListener('click', () => {
+      callbacks.onReset();
+      updateBtn('idle');
+      if (statusEl) statusEl.textContent = 'Reset to auto-detect (Logitech G29/G920/G923, Thrustmaster, Fanatec)';
+    });
+    elDz?.addEventListener('input', () => {
+      const dz = parseFloat(elDz.value);
+      if (vDz) vDz.textContent = `${(dz * 100).toFixed(1)}%`;
+      callbacks.onDeadzone(dz);
+    });
+    elBrk?.addEventListener('input', () => {
+      const c = parseFloat(elBrk.value);
+      if (vBrk) vBrk.textContent = c.toFixed(2);
+      callbacks.onBrakeCurve(c);
+    });
+
+    return {
+      setStatus: (text: string) => {
+        if (statusEl) statusEl.textContent = text;
+      },
+      setValues: (dz: number, curve: number) => {
+        if (elDz) elDz.value = dz.toFixed(3);
+        if (vDz) vDz.textContent = `${(dz * 100).toFixed(1)}%`;
+        if (elBrk) elBrk.value = curve.toFixed(2);
+        if (vBrk) vBrk.textContent = curve.toFixed(2);
+      },
+    };
+  }
+
+  public wireForceFeedback(callbacks: {
+    onToggle: () => void;
+    onSpring: (val01: number) => void;
+    onStrength: (val01: number) => void;
+    onInvert: (invert: boolean) => void;
+  }): {
+    setStatus: (text: string, connected: boolean) => void;
+    setValues: (spring01: number, strength01: number, invert: boolean) => void;
+  } {
+    const btn = document.getElementById('btn-ffb-toggle') as HTMLButtonElement | null;
+    const chkInv = document.getElementById('chk-ffb-invert') as HTMLInputElement | null;
+    const elSpr = document.getElementById('tune-ffb-spring') as HTMLInputElement | null;
+    const vSpr = document.getElementById('val-ffb-spring');
+    const elStr = document.getElementById('tune-ffb-strength') as HTMLInputElement | null;
+    const vStr = document.getElementById('val-ffb-strength');
+    const statusEl = document.getElementById('ffb-status');
+
+    btn?.addEventListener('click', () => callbacks.onToggle());
+    chkInv?.addEventListener('change', () => callbacks.onInvert(chkInv.checked));
+    elSpr?.addEventListener('input', () => {
+      const pct = parseFloat(elSpr.value);
+      if (vSpr) vSpr.textContent = `${Math.round(pct)}%`;
+      callbacks.onSpring(pct / 100);
+    });
+    elStr?.addEventListener('input', () => {
+      const pct = parseFloat(elStr.value);
+      if (vStr) vStr.textContent = `${Math.round(pct)}%`;
+      callbacks.onStrength(pct / 100);
+    });
+
+    return {
+      setStatus: (text: string, connected: boolean) => {
+        if (statusEl) statusEl.textContent = text;
+        if (btn) {
+          btn.textContent = connected ? 'Disable FFB' : 'Enable FFB (G29)';
+          btn.classList.toggle('active', connected);
+        }
+      },
+      setValues: (spring01: number, strength01: number, invert: boolean) => {
+        const spPct = Math.round(spring01 * 100);
+        const stPct = Math.round(strength01 * 100);
+        if (elSpr) elSpr.value = String(spPct);
+        if (vSpr) vSpr.textContent = `${spPct}%`;
+        if (elStr) elStr.value = String(stPct);
+        if (vStr) vStr.textContent = `${stPct}%`;
+        if (chkInv) chkInv.checked = invert;
+      },
+    };
+  }
+
   public updateGamepadDebug(dbg: GamepadAnalogDebug): void {
     if (!dbg.connected) {
       this.padLiveReadoutEl.textContent = 'No gamepad connected';
@@ -971,9 +1083,10 @@ export class Hud {
     const gasPct = Math.round(dbg.throttle * 100);
     const brkPct = Math.round(dbg.brake * 100);
     const axesStr =
-      dbg.rawAxes.length > 0 ? ` · A[${dbg.rawAxes.map((v) => v.toFixed(2)).join(', ')}]` : '';
+      dbg.rawAxes.length > 0 ? ` · A[${dbg.rawAxes.map((v, i) => `${i}:${v.toFixed(2)}`).join(' ')}]` : '';
+    const kind = dbg.isWheel ? 'WHEEL 1:1' : dbg.mapping;
     this.padLiveReadoutEl.textContent =
-      `[${dbg.mapping} · ${dbg.axesCount} axes] STR ${strPct >= 0 ? '+' : ''}${strPct}% · GAS ${gasPct}% · BRK ${brkPct}%${axesStr}`;
+      `[${kind} · ${dbg.axesCount} axes] STR ${strPct >= 0 ? '+' : ''}${strPct}% · GAS ${gasPct}% · BRK ${brkPct}%${axesStr}`;
   }
 
   public setGraphicsPresetUi(preset: GraphicsPreset, layers: RenderLayerVisibility, shadows: boolean): void {

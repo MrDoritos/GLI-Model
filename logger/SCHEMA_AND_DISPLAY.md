@@ -38,37 +38,43 @@ Never write to an SD card or push display frames inside a sensor read loop — S
 
 ---
 
-## 2. Unified CSV Log Schema (`v1` — Human Readable & Stage 2 Ready)
+## 2. Unified CSV Log Schema (`gli_logger_v2` — 24 Columns)
 
-Use a flat **event-tagged CSV** where high-rate IMU rows don't waste bandwidth duplicating unchanged CAN values, and slow CAN rows record exact arrival timestamps:
+Flat **event-tagged CSV** where high-rate IMU rows don't waste bandwidth duplicating unchanged CAN values, and every row type emits the exact same **24 columns** (`23` commas):
 
 ```csv
-# schema=gli_logger_v1,imu=ADXL345_400Hz_16g,can=MCP2515_8MHz_500k,mount=cupholder,gps=none
-t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c,timing_deg,coolant_c,ecu_v,mark,lat_deg,lon_deg,gps_ms
-1000250,1,IMU,0.012,-0.008,0.998,,,,,,,,,,,,,,
-1002750,2,IMU,0.015,-0.006,1.001,,,,,,,,,,,,,,
-1005110,3,CAN,,,,812,0.0,32.0,3.1,12.5,0.0,24.0,7.5,88.0,13.9,,,,
-1005250,4,MARK,0.011,-0.007,0.999,,,,,,,,,,,,1,,,
+# schema=gli_logger_v2,fw=1.1-stg2,imu=ISM330DHCX_416Hz_16g_500dps,can=TWAI_VP230_500k,mount=cupholder,gps=M10_25Q_10Hz
+# cluster: odo_km=...,fuel_L=...,fuel_kg=...,fuel_ohm=...,raw=XX:YYYY;...
+t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c,timing_deg,coolant_c,ecu_v,mark,lat_deg,lon_deg,gps_ms,gx_dps,gy_dps,gz_dps,imu_temp_c
+1000250,1,IMU,0.012,-0.008,0.998,,,,,,,,,,,,,,,0.12,-0.08,0.05,28.40
+1005110,2,CAN,,,,812,0.0,32.0,3.10,12.5,0.0,24.0,7.5,88.0,13.90,,,,,,,,
+1005250,3,MARK,0.011,-0.007,0.999,,,,,,,,,,,1,,,,0.10,-0.05,0.02,28.40
+1006000,4,GPS,,,,,0.0,,,,,,,,,0,XX.XXXXXXX,YY.YYYYYYY,123456000,,,,
 ```
 
 | Column | Type / Unit | Source | Notes |
 | --- | --- | --- | --- |
 | `t_us` | `uint64` (`µs`) | `esp_timer_get_time()` | Single monotonic clock for every row |
 | `seq` | `uint32` | Firmware | Detects any dropped samples immediately |
-| `rec` | `IMU \| CAN \| MARK \| GPS \| EVT` | Firmware | Row type tag (`GPS` unused until Stage 2) |
-| `ax_g, ay_g, az_g` | `float` (`g`) | `ADXL345` (`±16 g`) | `+X` fwd, `+Y` left, `+Z` up (verify physical axis) |
-| `rpm` | `float` (`RPM`) | OBD-II `0x0C` | Fast poll (~15–20 Hz) |
-| `speed_kph` | `float` (`km/h`) | OBD-II `0x0D` | Primary sync channel vs. Viofo `freeGPS` |
-| `map_kpa` | `float` (`kPa abs`) | OBD-II `0x0B` | `boost_psi = (map_kpa - amb_kpa) * 0.145038` |
-| `maf_gs` | `float` (`g/s`) | OBD-II `0x10` | Fast poll (~15–20 Hz) |
-| `thr_pct, pedal_pct` | `float` (`%`) | OBD-II `0x11`, `0x49` | Pedal detects WOT vs. throttle-cut |
-| `iat_c, coolant_c` | `float` (`°C`) | OBD-II `0x0F`, `0x05` | Slow poll (`1 Hz`) |
-| `timing_deg` | `float` (`° BTDC`) | OBD-II `0x0E` | Slow poll (`2 Hz`) |
-| `ecu_v` | `float` (`V`) | OBD-II `0x42` | Control module voltage (`1 Hz`) |
-| `mark` | `0 \| 1` | Button (`GPIO1`) | Sync marker event (logs flash/chirp moment) |
-| `lat_deg, lon_deg, gps_ms` | *empty in Stage 1* | Stage 2 `u-blox M10` | Filled offline by `align_logger_dashcam.py` or live in Stage 2 |
+| `rec` | `IMU \| CAN \| KWP \| MARK \| GPS \| TP20` | Firmware | Row type tag |
+| `ax_g, ay_g, az_g` | `float` (`g`) | `ISM330DHCX` (`±16 g`) | `416 Hz` accel |
+| `rpm` | `float` (`RPM`) | TP 2.0 `002/054/115/118` | Fast poll (~`10–11 Hz`/group) |
+| `speed_kph` | `float` (`km/h`) | OBD-II `0x0D` / `GPS` | `GPS` rows store 10 Hz `u-blox` speed |
+| `map_kpa` | `float` (`kPa abs`) | TP 2.0 `115/118` | `boost_psi = (map_kpa - 91.0) * 0.145038` |
+| `maf_gs` | `float` (`g/s`) | TP 2.0 `002` | Engine airflow |
+| `thr_pct, pedal_pct` | `float` (`%`) | TP 2.0 `054` | Pedal vs. throttle angle |
+| `iat_c, coolant_c` | `float` (`°C`) | TP 2.0 `118`, `004` | Slow carousel / custom |
+| `timing_deg` | `float` (`° BTDC`) | TP 2.0 `003` | Slow carousel / custom |
+| `ecu_v` | `float` (`V`) | TP 2.0 `004` | Slow carousel / custom |
+| `mark` | `0 \| 1` | Button (`GPIO1`) / Web UI | Sync marker event (magenta flash) |
+| `lat_deg, lon_deg, gps_ms` | `double / uint32` | `M10-25Q` (`10 Hz`) | `gps_ms` = `iTOW` ms |
+| `gx_dps, gy_dps, gz_dps` | `float` (`°/s`) | `ISM330DHCX` (`±500 °/s`) | Roll/pitch/yaw angular rates |
+| `imu_temp_c` | `float` (`°C`) | `ISM330DHCX` | Die temperature for bias drift tracking |
 
-> **Why CSV in Stage 1?** At `400 Hz` IMU + `20 Hz` CAN (`~25 KB/s` ≈ `90 MB/hour`), a `32 GB` card holds **350+ hours** and every file opens straight in Python/pandas/Excel for instant bench debugging. Binary packed frames can be added later only if `SD` stalls or sample rates exceed `1 kHz`.
+- **Boot `17-Instruments` comment:** Queried **once** at boot (`0x17`, Group `002`, `≤ 180 ms` timeout on bench, clean `0xA8` disconnect). Writes `# cluster: odo_km=...,fuel_L=...,fuel_kg=...,fuel_ohm=...,raw=...` into each CSV once both SD and cluster data are ready.
+- **`KWP` rows:** Custom and Slow Carousel groups log group `#` in `ax_g` col and decoded block values in `ay_g, az_g, rpm, speed_kph` cols (masked by the 4-bit block mask).
+
+> **Why CSV?** At `416 Hz` IMU + `34 Hz` CAN + `10 Hz` GPS, a `16–32 GB` card holds hundreds of hours and every file opens straight in Python/pandas/Excel. Binary packed frames aren't needed until sample rates exceed `1 kHz`.
 
 ---
 
@@ -127,15 +133,17 @@ Displays the currently active **Core Fast + Slow Carousel** TP 2.0 groups and de
 
 ## 4. Wi-Fi SoftAP Phone Web UI (`firmware/main/web_ui.c`)
 
-On boot, the logger starts a WPA2 SoftAP (**SSID:** `GLI-Logger`, **Pass:** `mk5gli20t`, **URL:** `http://192.168.4.1`) serving a mobile-friendly configuration and diagnostics page:
+On boot, the logger starts a WPA2 SoftAP (**SSID:** `GLI-Logger`, **Pass:** `mk5gli20t`) with a UDP `:53` DNS responder resolving **`http://gli.log`** (also `gli.local` / `http://192.168.4.1`) serving a **6-tab zero-CDN dark mobile UI** (`Live`, `Charts`, `GPS`, `Blocks`, `DTCs`, `Diag`):
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/` | `GET` | Main web UI (Core/Carousel selector, 135-group KWP catalog, presets, DTC tab) |
+| `/` | `GET` | 6-tab offline UI (Live gauges/IMU, 60 s Canvas2D charts, GPS/relative track, Blocks, DTCs, Diag + SD log downloads) |
 | `/api/catalog` | `GET` | Full MED9.1 measuring-block catalog metadata (`kwp_catalog.c`) |
-| `/api/status` | `GET` | Live CAN/TP 2.0, IMU, SD, DTC, and active group/carousel state |
-| `/api/groups` | `POST` | Set Core Fast groups (persisted in NVS) |
-| `/api/carousel` | `POST` | Set Slow Carousel groups (see [`POLLING_STRATEGY.md`](POLLING_STRATEGY.md)) |
+| `/api/status` | `GET` | Live CAN/TP 2.0, 6-DoF IMU, GPS, SD, DTC, boot `17-Instruments` cluster snapshot, and active group/carousel state |
+| `/api/logs` | `GET` | List up to 64 files in `/sdcard/logs` (active `LIVE` file pinned first, with sizes & free MB) |
+| `/api/logs/dl?name=<file>` | `GET` | Stream log CSV in `4 KB` chunks (validated filename, yields between chunks so CAN/SD never stall) |
+| `/api/groups` | `POST` | Set Core Fast groups & 4-bit block masks (persisted in NVS) |
+| `/api/carousel` | `POST` | Enable/disable Slow Carousel groups (see [`POLLING_STRATEGY.md`](POLLING_STRATEGY.md)) |
 | `/api/dtc/read` | `POST` | Read active fault codes with detailed descriptions (`dtc_lookup.c`) |
 | `/api/dtc/clear` | `POST` | Clear ECU fault codes |
 | `/api/dtc/save` | `POST` | Persist fault snapshot to NVS / SD |

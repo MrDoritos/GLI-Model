@@ -3,6 +3,7 @@
 #include "app_state.h"
 #include "mcp2515.h"
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -36,6 +37,20 @@ typedef enum {
 
 /* Opens 01-Engine (app=0x01) TP 2.0 channel, starts KWP session 0x89, and enables Turbo (0x83 0x03). */
 bool tp20_open_engine(mcp2515_t *can, tp20_session_t *s, bool enable_turbo);
+
+/* Cleanly disconnects an active TP 2.0 channel (sends 0xA8 and clears session state). */
+void tp20_close(mcp2515_t *can, tp20_session_t *s);
+
+/* One-shot boot query of 17-Instruments (app=0x17, Group 002) with strict short timeouts (< 1 s total).
+ * Always disconnects 0x17 before returning so 01-Engine can open cleanly. */
+bool tp20_read_cluster_info(
+    mcp2515_t *can,
+    float *odo_km_out,
+    float *fuel_l_out,
+    float *fuel_ohm_out,
+    char *raw_out,
+    size_t raw_cap
+);
 
 /* Sends KWP2000 0x21 <group> and receives/decodes the full multi-frame 0x61 <group> reply. */
 bool tp20_read_group(mcp2515_t *can, tp20_session_t *s, uint8_t group, kwp_group_reply_t *out);

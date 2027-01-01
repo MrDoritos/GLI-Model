@@ -6,6 +6,7 @@ export interface VehicleInput {
   brake: number; // 0..1
   steer: number; // -1 (right) .. +1 (left)
   handbrake: number; // 0..1
+  directSteering?: boolean; // true for physical racing wheels (bypass gamepad speed-clamp & lag)
 }
 
 export interface SurfaceSample {
@@ -413,7 +414,16 @@ export class VehicleDynamics {
 
     const h = dt / SUBSTEPS;
     for (let s = 0; s < SUBSTEPS; s++) {
-      this.substep(h, throttle, brake, steerIn, handbrake, surfaceQuery, wallConstraint);
+      this.substep(
+        h,
+        throttle,
+        brake,
+        steerIn,
+        handbrake,
+        Boolean(input.directSteering),
+        surfaceQuery,
+        wallConstraint,
+      );
     }
 
     this.syncOriginFromCg();
@@ -426,6 +436,7 @@ export class VehicleDynamics {
     brake: number,
     steerIn: number,
     handbrake: number,
+    directSteering: boolean,
     surfaceQuery: SurfaceQuery,
     wallConstraint?: WallConstraint,
   ): void {
@@ -456,24 +467,32 @@ export class VehicleDynamics {
       }
     }
 
-    // 1. Grip-aware speed-sensitive Ackermann steering with self-centering
-    const smoothSteerDeg =
-      c.maxSteerDegHighSpeed +
-      (c.maxSteerDegLowSpeed - c.maxSteerDegHighSpeed) / (1 + Math.pow(speed / 9.2, 1.5));
-    const gripCapDeg =
-      speed > 4.0
-        ? Math.atan((c.wheelbaseM * 1.4 * GRAVITY) / (speed * speed)) * (180 / Math.PI)
-        : c.maxSteerDegLowSpeed;
-    const baseMaxSteerDeg = Math.max(c.maxSteerDegHighSpeed, Math.min(smoothSteerDeg, gripCapDeg));
-    const maxSteerDeg = clamp(baseMaxSteerDeg * c.steeringSensitivity, 2.0, 42.0);
-    const targetSteer = steerIn * (maxSteerDeg * (Math.PI / 180));
-    const returning = Math.abs(targetSteer) < Math.abs(this.steerAngleCenter) - 1e-4;
-    const steerRate = returning
-      ? 10.5 + speed * 0.16
-      : clamp(7.2 * (0.65 + 0.35 * c.steeringSensitivity), 4.2, 12.0);
-    this.steerAngleCenter += (targetSteer - this.steerAngleCenter) * (1 - Math.exp(-steerRate * dt));
-
-    const delta = this.steerAngleCenter;
+    // 1. Steering: direct 1:1 rack mapping for racing wheels, speed-sensitive for gamepads/keys
+    let delta: number;
+    if (directSteering) {
+      const maxSteerDeg = clamp(c.maxSteerDegLowSpeed * c.steeringSensitivity, 2.0, 42.0);
+      const targetSteer = steerIn * (maxSteerDeg * (Math.PI / 180));
+      // Ultra-fast anti-spike slew (~13 ms settle) preserves instantaneous countersteer & center feel
+      this.steerAngleCenter += (targetSteer - this.steerAngleCenter) * (1 - Math.exp(-75.0 * dt));
+      delta = this.steerAngleCenter;
+    } else {
+      const smoothSteerDeg =
+        c.maxSteerDegHighSpeed +
+        (c.maxSteerDegLowSpeed - c.maxSteerDegHighSpeed) / (1 + Math.pow(speed / 9.2, 1.5));
+      const gripCapDeg =
+        speed > 4.0
+          ? Math.atan((c.wheelbaseM * 1.4 * GRAVITY) / (speed * speed)) * (180 / Math.PI)
+          : c.maxSteerDegLowSpeed;
+      const baseMaxSteerDeg = Math.max(c.maxSteerDegHighSpeed, Math.min(smoothSteerDeg, gripCapDeg));
+      const maxSteerDeg = clamp(baseMaxSteerDeg * c.steeringSensitivity, 2.0, 42.0);
+      const targetSteer = steerIn * (maxSteerDeg * (Math.PI / 180));
+      const returning = Math.abs(targetSteer) < Math.abs(this.steerAngleCenter) - 1e-4;
+      const steerRate = returning
+        ? 10.5 + speed * 0.16
+        : clamp(7.2 * (0.65 + 0.35 * c.steeringSensitivity), 4.2, 12.0);
+      this.steerAngleCenter += (targetSteer - this.steerAngleCenter) * (1 - Math.exp(-steerRate * dt));
+      delta = this.steerAngleCenter;
+    }
     let steerFL = delta;
     let steerFR = delta;
     if (Math.abs(delta) > 1e-4) {

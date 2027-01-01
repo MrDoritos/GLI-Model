@@ -45,6 +45,7 @@ typedef enum {
     REC_TP20 = 4,
     REC_KWP  = 5,
     REC_GPS  = 6,
+    REC_PPS  = 7,
 } log_rec_type_t;
 
 /* Compact fixed-size record stored in PSRAM lock-free-style spinlock ring buffer */
@@ -124,6 +125,9 @@ typedef struct {
     uint8_t  gps_sat_glo;
     uint8_t  gps_top_cno[4];
     char     gps_top_lbl[4][8];
+    uint32_t gps_pps_count;
+    uint32_t gps_pps_period_us;
+    uint64_t gps_pps_last_us;
 
     /* Live IMU readings (ISM330DHCX 6-DoF accel + gyro + die temp) */
     float ax_g, ay_g, az_g;
@@ -131,6 +135,8 @@ typedef struct {
     float imu_temp_c;
     float peak_g;
     uint32_t imu_hz;
+    uint32_t imu_int_hz;
+    bool     imu_int_active;
     uint64_t imu_last_us;
 
     /* Live OBD-II / CAN readings */
@@ -156,6 +162,14 @@ typedef struct {
     uint8_t  can_eflg;
     uint8_t  can_tec;
     uint8_t  can_rec;
+
+    /* One-shot boot 17-Instruments (0x17, Group 002) snapshot */
+    bool     cluster_valid;
+    float    odo_km;
+    float    fuel_liters;
+    float    fuel_ohm;
+    float    fuel_mass_kg;
+    char     cluster_raw[48];
 
     /* Dynamic TP 2.0 logged groups, 4-bit block masks & slow background carousel */
     uint8_t  log_group_count;

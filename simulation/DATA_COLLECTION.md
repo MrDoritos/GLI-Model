@@ -203,18 +203,28 @@ For new captures from `03-ABS` or MED9.1, save these **optional additional colum
 | `BoostSpec_mbar` | `mbar` | `01-Engine Group 115` | Boost control error, taper vs. target |
 | `IAT_C` | `°C` | `01-Engine Group 118 (G42)` | Air density / intercooler heat-soak correction |
 
+### 5.4 Live Logger CSV Format (`gli_logger_v2`)
+The ESP32-S3 logger writes flat event-tagged **24-column** CSV files to `/sdcard/logs/LOG_XXXX.CSV` (downloadable directly from `http://gli.log` → **Diag** → **SD Card Logs**):
+
+- **Header comment:** `# schema=gli_logger_v2,fw=1.1-stg2,imu=ISM330DHCX_416Hz_16g_500dps,can=TWAI_VP230_500k,mount=cupholder,gps=M10_25Q_10Hz`
+- **Optional cluster stamp:** `# cluster: odo_km=...,fuel_L=...,fuel_kg=...,fuel_ohm=...,raw=<type:AB;...>` (emitted once per file when `17-Instruments` G002 responds at boot)
+- **Columns:** `t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c,timing_deg,coolant_c,ecu_v,mark,lat_deg,lon_deg,gps_ms,gx_dps,gy_dps,gz_dps,imu_temp_c`
+- **Row types:** `IMU` (`416 Hz` 6-DoF + die temp), `CAN` (core MED9.1 named fields), `KWP` (custom/carousel raw group + 4-bit block mask), `GPS` (`10 Hz` `lat/lon/speed/iTOW`), `MARK` (GPIO1/Web UI sync flash), `TP20` (optional raw CAN sniffer).
+
+See [`logger/SCHEMA_AND_DISPLAY.md`](../logger/SCHEMA_AND_DISPLAY.md) for the exact row layouts and `GET /api/logs` / `/api/logs/dl` endpoints.
+
 ---
 
 ## 6. Quick Pre-Drive Field Checklist
 
 - [ ] Cold tire PSI measured & recorded (`F / R`)
-- [ ] Fuel level, driver weight, and ballast recorded in `session_notes.txt`
+- [ ] Fuel level (auto-stamped if `17-Instruments` replies at boot), driver weight, and ballast recorded in `session_notes.txt`
 - [ ] Ambient temp, barometric pressure/elevation, and wind direction noted
-- [ ] Phone/IMU mounted **rigidly & flat** near center console; **10 Hz GPS** has clear sky view
-- [ ] VCDS **Turbo Mode** ON, `4–6` channels max per run, laptop secured
+- [ ] Cupholder pod seated solidly; **`M10-25Q` GPS** has `3D FIX` + UTC lock on **Diag/GPS** tab
+- [ ] Logger Core groups + Slow Carousel confirmed in `http://gli.log` (**Blocks** tab; `120 Ω = OFF` in car!)
 - [ ] Audio recorder set to **48 kHz / 24-bit WAV**, **manual gain (`-6..-12 dBFS`, AGC off)**, deadcat on
 - [ ] **10–15 s stationary level window** at the start **and** end of every log
-- [ ] **1 crisp sync marker** (brake tap or throttle blip) before each run
+- [ ] **1 crisp sync marker** (`GPIO1` press / Web UI **Sync Mark** magenta flash + brake tap or throttle blip) before each run
 - [ ] Opposite directions (`A→B` & `B→A`) completed for every coastdown and WOT pull
 - [ ] All limit braking, skidpad, and slalom runs performed strictly on a **closed course / pad**
 
@@ -222,15 +232,20 @@ For new captures from `03-ABS` or MED9.1, save these **optional additional colum
 
 ## 7. Future Logger & Dashcam Workflow
 
-### 7.1 Non-Intrusive MCU Logger (Using Your Bench MED9.1)
+### 7.1 Live ESP32-S3 Logger (`logger/`, `gli_logger_v2`)
 Avoid splicing into the powertrain CAN bus—poll through the **OBD-II port (`J1962`, pins 6/14)**, which the PQ35 CAN Gateway (`J533`) isolates:
 
-- **Hardware stack:** `Teensy 4.1` or `ESP32-S3` (see [`ESP32_LOGGER_BOM.md`](ESP32_LOGGER_BOM.md) for the full shopping list, mounting plan & bring-up checklist), 3.3 V CAN transceiver (`SN65HVD230` / `TJA1051T/3`) with **switchable 120 Ω termination** (`ON` on bench, `OFF` in car), `ISM330DHCX`/`BMI270`/`LSM6DSO` SPI IMU (`200–400 Hz`), `u-blox M9N`/`M10` GPS (`10 Hz` UART), microSD logging with a single `micros()` clock.
-- **Bench-first milestones (zero car risk):**
-  1. **Listen-only check:** power bench MED9.1 with 120 Ω `ON`; verify clean `500 kbps` frames.
-  2. **Standard OBD-II (`ISO 15765-4`):** poll `0x7DF`/`0x7E0` Mode `01` PIDs (RPM `0x0C`, Speed `0x0D`, MAF `0x10`, Throttle `0x11`, MAP `0x0B`, Timing `0x0E`, IAT `0x0F`, Pedal `0x49`/`0x4A`) and decode `0x7E8`.
-  3. **VW TP 2.0 + KWP2000 (`0x200` setup):** passively sniff VCDS reading `01-Engine` blocks (`002`, `115`) on the bench ECU to capture the exact handshake and byte scaling, then poll `01-Engine` and `03-ABS` (`001`, `004`, `005`) via OBD-II.
-  4. **In-car deploy:** flip 120 Ω `OFF` and plug straight into OBD-II—same firmware, single hardware clock, no GPS lag solver needed.
+- **Active hardware stack (`logger/WIRING.md`):** `ESP32-S3-N16R8` (`16 MB` Flash / `8 MB` Octal PSRAM), internal **TWAI** + `SN65HVD230` (`VP230`, `3.3 V`) transceiver with **switchable 120 Ω termination** (`ON` on bench, `OFF` in car), **`ISM330DHCX`** 6-DoF IMU (`I2C0` Qwiic, `416 Hz`, `±16 g` / `±500 °/s`, die temp), **`SEQuRE M10-25Q`** GPS (`UART1`, `10 Hz` `UBX-NAV-PVT` + `NAV-SAT`, UTC lock), `SSD1351` 1.5" `128×128` RGB OLED (`SPI2`, 5 pages w/ cold-boot rail settle), and dedicated MicroSD (`SPI3`, `gli_logger_v2` 24-col CSV).
+- **Boot & runtime behavior:**
+  - **One-shot `17-Instruments` (`0x17`, Group `002`)** query at boot (`≤ 180 ms` timeout on bench, disconnects `0xA8` cleanly before opening `01-Engine`) records `odo_km`, `fuel_L`, `fuel_kg` (`× 0.745`), `fuel_ohm`, and raw hex triplets in `# cluster: ...` CSV header and Web UI **Diag** tab.
+  - **`01-Engine` (`MED9.1`) VW TP 2.0 + Turbo Mode**: **`30–34 Hz`**, `E=00`, `DRP=0`. Default **Core Fast** (`002`, `054`, `115`) + **Slow Carousel** (`~3 Hz`: `118`, `004`, `003`, `020`, `032`, `106`, `113`). See [`logger/POLLING_STRATEGY.md`](../logger/POLLING_STRATEGY.md).
+  - **Phone Web UI (`http://gli.log` / `192.168.4.1`)**: 6-tab offline UI (`Live`, `Charts`, `GPS`, `Blocks`, `DTCs`, `Diag`) with **SD Card Log Download** (`/api/logs`, `/api/logs/dl`) in `4 KB` chunks (active file marked `LIVE`).
+- **Status:**
+  - [x] Bench `MED9.1` `TWAI`/`VP230` `TP 2.0 Turbo` (`34 Hz E=00`) & MicroSD (`gli_logger_v2`, `DRP=0`)
+  - [x] `M10-25Q` `10 Hz` `3D FIX` + UTC lock + OLED cold power-on fix + Web UI log download
+  - [x] One-shot `17-Instruments` boot query (`odo`, `fuel_L`, `fuel_ohm`)
+  - [ ] Connect `ISM330DHCX` over Qwiic & verify `416 Hz` 6-DoF rows in-car
+  - [ ] First in-car drive (`120 Ω = OFF!`, `5 V` USB power) + verify raw `17-Instruments` G002 cell formulas
 
 ### 7.2 Viofo A329S Dashcam Processing Prep (4K Front / 2K Rear / 2K Interior)
 Treat dashcam footage (~1 Hz embedded GPS) as a **visual QA and secondary-extraction layer**:
