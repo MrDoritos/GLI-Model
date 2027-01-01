@@ -19,7 +19,7 @@ float kwp_decode_cell(uint8_t type, uint8_t a, uint8_t b) {
         case 0x15: return 0.001f * a * b;                      /* Voltage V (bench: 12.22V / 1.87V) */
         case 0x16: return 0.001f * a * b;                      /* ms injection timing */
         case 0x17: return (float)a * (float)b / 256.0f;        /* % throttle / duty (bench: 99.6%) */
-        case 0x19: return 0.01f * a * b;                       /* g/s MAF */
+        case 0x19: return (256.0f * a + b) / 180.0f;           /* g/s MAF (1/36 g/s = 0.1 kg/h per 5 LSB; VCDS-verified) */
         case 0x1B: return 0.01f * a * ((float)b - 128.0f);     /* Ign timing deg BTDC (0.75°/LSB verified) */
         case 0x1F: return (float)a * (float)b / 2560.0f;       /* Lambda (bench 031: 1.000) */
         case 0x21: return (a != 0) ? (100.0f * b / a) : 0.0f;  /* % Load / N75 (bench-verified) */
@@ -28,7 +28,7 @@ float kwp_decode_cell(uint8_t type, uint8_t a, uint8_t b) {
         case 0x34: return 0.02f * a * b;                       /* Torque Nm / factor */
         case 0x36: return (float)b;                            /* Counter (e.g. misfires) */
         case 0x42: return 0.001f * a * b;                      /* O2 sensor voltage V (bench: 0.76V) */
-        case 0x53: return 0.01f * a * b;                       /* Fuel pressure bar (bench 106: 3.76) */
+        case 0x53: return 0.01f * (256.0f * a + b);            /* HPFP rail pressure bar (VCDS G230-verified) */
         case 0x60: return 0.1f * a * b;                        /* mbar abs (bench-verified: 2680) */
         default:   return (float)b;
     }
@@ -361,7 +361,7 @@ bool tp20_open_engine(mcp2515_t *can, tp20_session_t *s, bool enable_turbo) {
     if (!tp20_kwp_transact(can, s, sess_req, 2, resp, sizeof(resp), &rlen, 400) ||
         rlen < 2 || resp[0] != 0x50 || resp[1] != 0x89) {
         ESP_LOGW(TAG, "KWP 10 89 failed (rlen=%u r0=0x%02X)", rlen, rlen ? resp[0] : 0);
-        s->connected = false;
+        tp20_close(can, s);
         return false;
     }
 

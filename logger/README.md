@@ -79,14 +79,15 @@ logger/
 - [x] **`SEQuRE M10-25Q` `10 Hz` GPS verified live** — `UBX-MON-VER`: `ROM SPG 5.10 (7b202e)` / `HW 000A0000` / `PROTVER 34.10`; **`3D FIX` (`6–7` used / `13–17` tracked, `hAcc = 1.1 m`, `10 Hz`, UTC `v=0x07`)** + **OLED Page 4 GPS Debug Screen**. *(Note: `UBX-MGA-DBD` and `UBX-MON-RF` return `0` data frames on this module — removed `MGA-DBD` polling.)*
 - [x] Render live telemetry + `CAN` / `SD` health badges on the `128×128` RGB display (**5-page** `SSD1351` UI: **Blocks** default, **Drive**, **G-Meter**, **Diag**, **GPS Debug**).
 - [x] **Wi-Fi SoftAP phone web UI** (`GLI-Logger` / `mk5gli20t` → `http://gli.log` / `192.168.4.1`): 6-tab offline UI (`Live`, `Charts`, `GPS`, `Blocks`, `DTCs`, `Diag`) with SD card log downloads (`/api/logs`, `/api/logs/dl`), Core+Carousel selector, 135-group KWP catalog, and DTC manager.
-- [x] **One-shot boot `17-Instruments` (`0x17`, Group `002`) query** (`≤ 180 ms` bench timeout, clean `0xA8` disconnect) + **`SSD1351` cold power-on fix** (rail settle + reset pulse + late wake).
-- [x] Passively sniff VCDS reading `01-Engine` blocks (`002`, `115`, `118`) + **Turbo Mode** (`83 03 ...` → `2.0×` faster polling!) — full blueprint saved to [`TP20_MED91.md`](TP20_MED91.md).
+- [x] **One-shot boot `17-Instruments` (`0x17`, Group `002`) query** (`>= 5 s` boot delay, `400/300 ms` bounded timeout, clean `0xA8` disconnect) + **`SSD1351` cold-rail re-init** (`~2.8 s` post-boot).
+- [x] **Hardware-IRQ timing active & verified:** **`ISM330DHCX` `INT1` DRDY** on `GPIO6` (**`441 Hz`**, 10 ms poll fallback) + **`M10-25Q` `1 PPS`** on `GPIO42` (active-LOW high-Z, **`1,000,009 ± 1 µs`**, `REC_PPS = 7`) + `Sync IRQ` Web UI diagnostics.
+- [x] Passively sniff VCDS reading `01-Engine` blocks (`002`, `115`, `118`) + **Turbo Mode** (`83 03 ...` → `2.0×` faster polling!) — full blueprint & VCDS-verified formulas (`0x19`, `0x53`, `0x1B`) saved to [`TP20_MED91.md`](TP20_MED91.md).
 
-### Phase 3 — First In-Car Drive Test (`120 Ω = OFF!`)
-- [ ] **Safety check before plugging in:** `120 Ω` jumper **`OFF`**, powered from **`5 V` USB car adapter** (not raw `12 V` to LDO), inline `2 A` fuse if tapping pin `16` later, harness zip-tied clear of pedals.
-- [ ] Verify **zero dash warning lights** and clean SD logging on a short neighborhood loop.
-- [ ] Rigidly seat the **friction-fit twin-cupholder pod** (all-in-one housing, zero loose rattle) with a **15 s stationary level window** at start and end.
-- [ ] Perform a **crisp sync marker** (brake tap + display double-flash / clap) while the Viofo A329S is recording.
+### Phase 3 — First In-Car Drive Test (`120 Ω = OFF!`) — `LOG_0029.CSV` Verified!
+- [x] **First full Stage 2 in-car log (`LOG_0029.CSV`, `451.2 s`, `215,787` rows, `100%` lossless):** `0` bad rows, `0` seq gaps, `0` drops (`IMU` `440.7 Hz`, `PPS` `452/452` in-spec `+8.958 ppm`, `GPS` `10.00 Hz` `1.478 mi` / `44.8 mph`, `CAN`/`KWP` `26.5 Hz`, `1` `MARK`). Axis/physics lock: **`-X` = forward**, `corr(ay, v×gz/g) = -0.9318`, mount tilt `-2.55° / -3.72°`.
+- [x] **VCDS cross-check complete (no flash needed):** Patched `0x19` MAF (`(256A+B)/180`) and `0x53` HPFP rail pressure (`0.01*(256A+B)`) alongside `0x1B` timing (`0.01*A*(B-128)`) in `tp20_kwp.c`; rebuilt `gli_logger.bin` (`0xff5c0` B, `75%` free). **`G032 c0` (`-2.76%` vs VCDS `0.1%` grid)** remains flagged for raw `(type, A, B)` verification.
+- [x] **Reusable pre-fix log migrator:** [`tools/migrate_log_v2.py`](tools/migrate_log_v2.py) (`G003` timing `÷10`, linear `PPS` drift fix, 10 Hz merged CSV, JSON report).
+- [ ] **Next in-car pass:** Flash rebuilt `gli_logger.bin` (`0xff5c0` B), verify `RAW Gxxx` (`0x1000|grp`, `0x2000|grp`) triplets (esp. `G032 c0`), and run a focused **`002 + 031 + 032 + 230`** fuel-trim diagnostic drive (`G032 c1` logged `+19.5%`, consistent with historical VCDS `+25.0%` lean partial trim!).
 
 ### Phase 4 — Align Log to Viofo Dashcam & Feed Simulation
 - [ ] Build `logger/tools/align_logger_dashcam.py` to solve exact `Δt` offset (`OBD dv/dt` + `ADXL345 a_long` vs. Viofo `freeGPS` + sync marker) and attach lat/lon/bearing to the logger timeline.

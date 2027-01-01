@@ -16,7 +16,7 @@ Hardware target: **ESP32-S3-WROOM-1-N16R8** (`16 MB` Flash, `8 MB` Octal PSRAM, 
 | **`GPIO2`** | Control | Status LED *(optional)* | Same | `330 Ω` series resistor |
 | **`GPIO4`** | **`I2C0` `SDA`** | **`ADXL345` `SDA`** (`0x53`) | **`ISM330DHCX` `SDA`** (`0x6A`/`0x6B`) + **`QMC5883L` `SDA`** (`0x0D`)* | Shared `3.3 V` I2C @ `400 kHz` (zero address conflict!) |
 | **`GPIO5`** | **`I2C0` `SCL`** | **`ADXL345` `SCL`** (`0x53`) | **`ISM330DHCX` `SCL`** (`0x6A`/`0x6B`) + **`QMC5883L` `SCL`** (`0x0D`)* | Shared `3.3 V` I2C @ `400 kHz` |
-| **`GPIO6`** | **`I2C0` DRDY** | `ADXL345` `INT1` *(opt.)* | `ISM330DHCX` `INT1` *(opt.)* | Optional low-jitter `400–500 Hz` data-ready |
+| **`GPIO6`** | **`I2C0` DRDY** | `ADXL345` `INT1` *(opt.)* | **`ISM330DHCX` `INT1`** *(active)* | Rising-edge `441 Hz` pulsed DRDY (pull-down, 10 ms poll fallback) |
 | **`GPIO7`** | **`SPI3` `CS`** | **`MicroSD` `CS`** | **`MicroSD` `CS`** *(solo on `SPI3`)* | Active LOW |
 | **`GPIO8`** | **`SPI2` `RST`** | **`SSD1351` OLED `RST`** | Same | Hardware reset |
 | **`GPIO9`** | **`SPI2` `DC`** | **`SSD1351` OLED `DC`** | Same | Data / Command |
@@ -32,7 +32,7 @@ Hardware target: **ESP32-S3-WROOM-1-N16R8** (`16 MB` Flash, `8 MB` Octal PSRAM, 
 | **`GPIO39`** | **`UART1` `RX`** | **`M10-25Q` GPS `TX`** (`115200`) | Same | Cross-wired `ESP RX ← GPS TX` (`3.3 V`) |
 | **`GPIO40`** | Spare | *Unassigned* | Spare / alt `TWAI_TX` | Available (e.g., buzzer / extra button) |
 | **`GPIO41`** | Spare | *Unassigned* | Spare / alt `TWAI_RX` | Available |
-| **`GPIO42`** | **GPS `PPS`** | **`M10-25Q` `PPS`** *(optional / wired ready)* | **1PPS rising-edge input** | `3.3 V` logic; optional sub-ms clock sync |
+| **`GPIO42`** | **GPS `PPS`** | **`M10-25Q` `TIMEPULSE`** *(active)* | **1PPS falling-edge input** (`GPIO_INTR_NEGEDGE`) | High-Z (`gpio_reset_pin(42)`); verified `1,000,009 ± 1 µs` |
 
 *\*`QMC5883L` magnetometer note: shares `I2C0` (`GPIO4/5`, `0x0D`) with zero address conflict against `ADXL345` (`0x53`) or `ISM330DHCX` (`0x6A`/`0x6B`). Check two gotchas before connecting from the windshield-corner GPS puck: (1) verify its `SDA/SCL` pull-ups are to **`3.3 V`** (not `5 V`!), and (2) long wire runs (`>30–50 cm`) add capacitance that can degrade `400 kHz` I2C (if flaky, drop `I2C` to `100 kHz` or add `2.2 kΩ` pull-ups at `3.3 V`). Keep in mind cabin steel/heater ducts distort compass readings until hard/soft-iron calibrated.*
 
@@ -219,7 +219,7 @@ When upgrading from Stage 1 to Stage 2, the core display, SD, and button pins st
 | `GND` | Black (`GND`) | Common ground |
 | `GPIO4` | Blue (`SDA`) | `I2C0` @ `400 kHz` (14-byte burst ≈ `0.4 ms` → supports `400–500 Hz`) |
 | `GPIO5` | Yellow (`SCL`) | `I2C0` @ `400 kHz` |
-| `GPIO6` *(opt.)* | `INT1` solder pad | Recommended for low-jitter DRDY |
+| `GPIO6` | `INT1` solder pad | **Active (`441 Hz` DRDY):** `DRDY_PULSE_CFG=0x80`, `INT1_CTRL=0x01`, rising edge + pull-down |
 
 - **Mechanical lock (single mounting hole!):** The Micro board has only **1 screw hole** — seat it squarely inside a **tight keyed pocket on the dead-level center peanut bridge** (hard-mounted, no foam under the IMU) so it cannot pivot under braking/cornering G-loads.
 - **Note:** This board is **`I2C`-only** (no SPI pins). Keep wire runs short (`< 10 cm`) to minimize noise.
@@ -231,7 +231,7 @@ When upgrading from Stage 1 to Stage 2, the core display, SD, and button pins st
 | `GND` | `G` (`GND`) | Common ground |
 | `GPIO38` *(UART1 TX)* | `RX` (`R`) | Cross-wired! Sends `UBX-CFG-VALSET` at boot |
 | `GPIO39` *(UART1 RX)* | `TX` (`T`) | Cross-wired! Receives `10 Hz` `UBX-NAV-PVT` |
-| `GPIO42` *(opt.)* | `PPS` pad | `1PPS` rising-edge input for future sub-ms clock disciplining (`3.3 V`) |
+| `GPIO42` | `TIMEPULSE` pad (active-LOW) | **Active (`GPIO_INTR_NEGEDGE`, high-Z):** verified `1,000,009 ± 1 µs` (`+8.958 ppm` in `LOG_0029.CSV`). *Trap:* do **not** tap the LED anode/resistor side (stays ~`3.0–3.3 V`); solder to the pulled-down `TIMEPULSE` pad. |
 | `GPIO4` / `GPIO5` *(opt.)* | `SDA` / `SCL` (`QMC5883L`) | Shares **`I2C0`** (`0x0D` — no conflict with `0x53` or `0x6A`/`0x6B`); verify **`3.3 V` pull-ups** & check capacitance on long windshield wire runs |
 
 *\*Confirm the listing/silkscreen voltage range (`3.3–5.5 V` typical; onboard LDO feeds the M10). If a `3.3 V`-only header is marked, feed strictly from `3V3`.*
@@ -239,6 +239,7 @@ When upgrading from Stage 1 to Stage 2, the core display, SD, and button pins st
 - **Boot config in firmware:** Send `UBX-CFG-VALSET` to lock **`Automotive` dynamic model**, **`10 Hz` (`100 ms`)**, **`115200` baud**, binary **`UBX-NAV-PVT`**, `GPS + GAL + BDS + GLO + SBAS` (`QZSS` off), and **`CFG-ANA-ENABLE=1`**.
 - **Verified hardware notes (`MON-VER`):** Reports **`SW='ROM SPG 5.10 (7b202e)'`**, **`HW='000A0000'`**, **`PROTVER=34.10`** (`GPS;GLO;GAL;BDS;SBAS;QZSS`). Verified **`3D FIX` (`6–7` sats used / `13–17` tracked, `hAcc = 1.1 m`, `10 Hz`, UTC `v=0x07`)**.
 - **Quirk (do not rely on `MGA-DBD` / `MON-RF`):** This module returns generic `UBX-ACK-ACK` on `0x01/0x35`, `0x0A/0x38` (`MON-RF`), and `0x13/0x80` (`MGA-DBD`), with **`0` data frames** returned for `MON-RF` and `MGA-DBD`. `UBX-MGA-DBD` NVS caching was intentionally removed; BBR preserves hot-start lock across brief reboots (`< 2 s` lock verified).
+- **Cold USB power-on note (`DevKitC-1` clone):** With all peripherals loaded, `app_main()` occasionally waits for a manual `RESET` on cold plug-in (undersized `EN` RC delay; optional hardware fix: `1–10 µF` cap `EN → GND`). Firmware runs a one-shot `SSD1351` reset + re-init at `~2.8 s` post-boot so the OLED recovers cleanly once running.
 
 ### Stage 2 Hardwired Automotive Power (`OBD-II Pin 16`, Optional Permanent Install)
 ```text

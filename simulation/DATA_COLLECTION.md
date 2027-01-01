@@ -209,9 +209,9 @@ The ESP32-S3 logger writes flat event-tagged **24-column** CSV files to `/sdcard
 - **Header comment:** `# schema=gli_logger_v2,fw=1.1-stg2,imu=ISM330DHCX_416Hz_16g_500dps,can=TWAI_VP230_500k,mount=cupholder,gps=M10_25Q_10Hz`
 - **Optional cluster stamp:** `# cluster: odo_km=...,fuel_L=...,fuel_kg=...,fuel_ohm=...,raw=<type:AB;...>` (emitted once per file when `17-Instruments` G002 responds at boot)
 - **Columns:** `t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c,timing_deg,coolant_c,ecu_v,mark,lat_deg,lon_deg,gps_ms,gx_dps,gy_dps,gz_dps,imu_temp_c`
-- **Row types:** `IMU` (`416 Hz` 6-DoF + die temp), `CAN` (core MED9.1 named fields), `KWP` (custom/carousel raw group + 4-bit block mask), `GPS` (`10 Hz` `lat/lon/speed/iTOW`), `MARK` (GPIO1/Web UI sync flash), `TP20` (optional raw CAN sniffer).
+- **Row types:** `IMU` (`441 Hz` 6-DoF + die temp via `GPIO6 INT1` DRDY), `CAN` (core MED9.1 named fields), `KWP` (custom/carousel raw group + 4-bit block mask), `GPS` (`10 Hz` `lat/lon/speed/iTOW`), `PPS` (`REC_PPS = 7`, `GPIO42` active-LOW `TIMEPULSE` inter-pulse `µs`), `MARK` (GPIO1/Web UI sync flash), `TP20` (raw CAN sniffer + one-shot `0x1000|grp`/`0x2000|grp` KWP triplet capture).
 
-See [`logger/SCHEMA_AND_DISPLAY.md`](../logger/SCHEMA_AND_DISPLAY.md) for the exact row layouts and `GET /api/logs` / `/api/logs/dl` endpoints.
+See [`logger/SCHEMA_AND_DISPLAY.md`](../logger/SCHEMA_AND_DISPLAY.md) for the exact row layouts and `GET /api/logs` / `/api/logs/dl` endpoints, and [`logger/tools/migrate_log_v2.py`](../logger/tools/migrate_log_v2.py) for cleaning pre-fix logs (`PPS` drift + `G003` timing `÷10` + 10 Hz merged CSV).
 
 ---
 
@@ -237,15 +237,16 @@ Avoid splicing into the powertrain CAN bus—poll through the **OBD-II port (`J1
 
 - **Active hardware stack (`logger/WIRING.md`):** `ESP32-S3-N16R8` (`16 MB` Flash / `8 MB` Octal PSRAM), internal **TWAI** + `SN65HVD230` (`VP230`, `3.3 V`) transceiver with **switchable 120 Ω termination** (`ON` on bench, `OFF` in car), **`ISM330DHCX`** 6-DoF IMU (`I2C0` Qwiic, `416 Hz`, `±16 g` / `±500 °/s`, die temp), **`SEQuRE M10-25Q`** GPS (`UART1`, `10 Hz` `UBX-NAV-PVT` + `NAV-SAT`, UTC lock), `SSD1351` 1.5" `128×128` RGB OLED (`SPI2`, 5 pages w/ cold-boot rail settle), and dedicated MicroSD (`SPI3`, `gli_logger_v2` 24-col CSV).
 - **Boot & runtime behavior:**
-  - **One-shot `17-Instruments` (`0x17`, Group `002`)** query at boot (`≤ 180 ms` timeout on bench, disconnects `0xA8` cleanly before opening `01-Engine`) records `odo_km`, `fuel_L`, `fuel_kg` (`× 0.745`), `fuel_ohm`, and raw hex triplets in `# cluster: ...` CSV header and Web UI **Diag** tab.
+  - **One-shot `17-Instruments` (`0x17`, Group `002`)** query **`>= 5 s` post-boot** (`400/300 ms` bounded timeout, disconnects `0xA8` cleanly before reopening `01-Engine`) records `odo_km`, `fuel_L`, `fuel_kg` (`× 0.745`), `fuel_ohm`, and raw hex triplets in `# cluster: ...` CSV header and Web UI **Diag** tab.
   - **`01-Engine` (`MED9.1`) VW TP 2.0 + Turbo Mode**: **`30–34 Hz`**, `E=00`, `DRP=0`. Default **Core Fast** (`002`, `054`, `115`) + **Slow Carousel** (`~3 Hz`: `118`, `004`, `003`, `020`, `032`, `106`, `113`). See [`logger/POLLING_STRATEGY.md`](../logger/POLLING_STRATEGY.md).
   - **Phone Web UI (`http://gli.log` / `192.168.4.1`)**: 6-tab offline UI (`Live`, `Charts`, `GPS`, `Blocks`, `DTCs`, `Diag`) with **SD Card Log Download** (`/api/logs`, `/api/logs/dl`) in `4 KB` chunks (active file marked `LIVE`).
 - **Status:**
   - [x] Bench `MED9.1` `TWAI`/`VP230` `TP 2.0 Turbo` (`34 Hz E=00`) & MicroSD (`gli_logger_v2`, `DRP=0`)
-  - [x] `M10-25Q` `10 Hz` `3D FIX` + UTC lock + OLED cold power-on fix + Web UI log download
-  - [x] One-shot `17-Instruments` boot query (`odo`, `fuel_L`, `fuel_ohm`)
-  - [ ] Connect `ISM330DHCX` over Qwiic & verify `416 Hz` 6-DoF rows in-car
-  - [ ] First in-car drive (`120 Ω = OFF!`, `5 V` USB power) + verify raw `17-Instruments` G002 cell formulas
+  - [x] `M10-25Q` `10 Hz` `3D FIX` + UTC lock + `GPIO42` `1 PPS` (`+8.958 ppm`) + OLED cold-rail re-init + Web UI log download
+  - [x] `ISM330DHCX` `INT1` DRDY (`GPIO6`, `441 Hz`) + first full in-car Stage 2 drive (`LOG_0029.CSV`, `451.2 s`, `215,787` rows, `0` drops, `0` seq gaps, `-X` fwd, `corr(ay, v×gz/g) = -0.9318`)
+  - [x] VCDS-verified KWP2000 formulas patched in `tp20_kwp.c` (`0x19` MAF, `0x53` HPFP rail, `0x1B` timing) + rebuilt `gli_logger.bin` (`0xff5c0` B, `75%` free)
+  - [ ] Flash rebuilt `gli_logger.bin`, verify `RAW Gxxx` triplets (esp. `G032 c0`), and run **`002 + 031 + 032 + 230`** fuel-trim diagnostic drive
+  - [ ] Build bridge from `migrate_log_v2.py` (`*_merged_10hz.csv`) into `simulation/data/observations.jsonl`
 
 ### 7.2 Viofo A329S Dashcam Processing Prep (4K Front / 2K Rear / 2K Interior)
 Treat dashcam footage (~1 Hz embedded GPS) as a **visual QA and secondary-extraction layer**:

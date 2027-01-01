@@ -14,20 +14,24 @@ Never write to an SD card or push display frames inside a sensor read loop — S
 
 ```text
   ┌──────────────── Core 1 (Real-Time Acquisition) ────────────────┐
-  │  • ADXL345 Task (200–400 Hz, I2C0 / INT1 DRDY)                 │
-  │  • CAN Poll Task (MCP2515, SPI3, 500 kbps ISO 15765-4)         │
-  │    - Fast cycle (10–20 Hz): RPM, Speed, MAP, MAF, Throttle     │
-  │    - Slow cycle (1–2 Hz):   IAT, Timing, Pedal, Coolant, Volt  │
+  │  • ISM330DHCX Task (441 Hz, I2C0 + GPIO6 INT1 DRDY w/ poll     │
+  │    10 ms fallback, 14-byte burst)                              │
+  │  • CAN Poll Task (TWAI + VP230, 500 kbps VW TP 2.0 Turbo)      │
+  │    - Core Fast (~10 Hz/grp): 002, 054, 115                     │
+  │    - Slow Carousel (~3 Hz):  118, 004, 003, 020, 032, 106, 113 │
+  │    - One-shot 17-Instruments G002 boot query (>= 5 s delay)    │
+  │  • M10-25Q GPS Task (UART1 10 Hz + GPIO42 1 PPS falling-edge)  │
   │  • Button / Sync Marker ISR (GPIO1)                            │
   │  • Single hardware clock: esp_timer_get_time() (uint64 µs)     │
   └──────────────────────────┬─────────────────────────────────────┘
-                             │ Lock-free ring buffer (SRAM / PSRAM)
+                             │ Octal PSRAM ring buffer (16,384 recs)
                              ▼
   ┌─────────────── Core 0 (Storage, Display & UI) ─────────────────┐
-  │  • SD Writer Task: batch flush (4–8 KB chunks) every 250 ms,   │
-  │    periodic fsync() every 2 s (power-loss safe!)               │
-  │  • Display Task (SPI2, 15–20 Hz): dirty-rect / sprite buffer   │
-  │    128×128×2 = 32 KB (fits effortlessly in internal RAM!)      │
+  │  • SD Writer Task (SPI3 solo): batch flush (4 KB chunks),      │
+  │    periodic fsync() every 2 s (power-loss safe, DRP=0!)        │
+  │  • Display Task (SPI2, SSD1351 128×128, 5 pages + 2.8 s        │
+  │    one-shot cold-rail hw reset & re-init)                      │
+  │  • Wi-Fi SoftAP + HTTP/DNS UI (http://gli.log / 192.168.4.1)   │
   └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -56,7 +60,7 @@ t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c
 | --- | --- | --- | --- |
 | `t_us` | `uint64` (`µs`) | `esp_timer_get_time()` | Single monotonic clock for every row |
 | `seq` | `uint32` | Firmware | Detects any dropped samples immediately |
-| `rec` | `IMU \| CAN \| KWP \| MARK \| GPS \| TP20` | Firmware | Row type tag |
+| `rec` | `IMU \| CAN \| KWP \| MARK \| GPS \| PPS \| TP20` | Firmware | Row type tag (`REC_PPS = 7`) |
 | `ax_g, ay_g, az_g` | `float` (`g`) | `ISM330DHCX` (`±16 g`) | `416 Hz` accel |
 | `rpm` | `float` (`RPM`) | TP 2.0 `002/054/115/118` | Fast poll (~`10–11 Hz`/group) |
 | `speed_kph` | `float` (`km/h`) | OBD-II `0x0D` / `GPS` | `GPS` rows store 10 Hz `u-blox` speed |
@@ -67,12 +71,14 @@ t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c
 | `timing_deg` | `float` (`° BTDC`) | TP 2.0 `003` | Slow carousel / custom |
 | `ecu_v` | `float` (`V`) | TP 2.0 `004` | Slow carousel / custom |
 | `mark` | `0 \| 1` | Button (`GPIO1`) / Web UI | Sync marker event (magenta flash) |
-| `lat_deg, lon_deg, gps_ms` | `double / uint32` | `M10-25Q` (`10 Hz`) | `gps_ms` = `iTOW` ms |
+| `lat_deg, lon_deg, gps_ms` | `double / uint32` | `M10-25Q` (`10 Hz`) / `PPS` | `gps_ms` = `iTOW` ms on `GPS` rows, measured inter-PPS interval `µs` on `PPS` rows |
 | `gx_dps, gy_dps, gz_dps` | `float` (`°/s`) | `ISM330DHCX` (`±500 °/s`) | Roll/pitch/yaw angular rates |
 | `imu_temp_c` | `float` (`°C`) | `ISM330DHCX` | Die temperature for bias drift tracking |
 
-- **Boot `17-Instruments` comment:** Queried **once** at boot (`0x17`, Group `002`, `≤ 180 ms` timeout on bench, clean `0xA8` disconnect). Writes `# cluster: odo_km=...,fuel_L=...,fuel_kg=...,fuel_ohm=...,raw=...` into each CSV once both SD and cluster data are ready.
-- **`KWP` rows:** Custom and Slow Carousel groups log group `#` in `ax_g` col and decoded block values in `ay_g, az_g, rpm, speed_kph` cols (masked by the 4-bit block mask).
+- **Boot `17-Instruments` comment:** Queried **once** after **`>= 5 s` post-boot** (`0x17`, Group `002`, `400/300 ms` bounded timeout, clean `0xA8` disconnect before reopening `01-Engine`). Writes `# cluster: odo_km=...,fuel_L=...,fuel_kg=...,fuel_ohm=...,raw=...` into each CSV once both SD and cluster data are ready.
+- **`KWP` rows:** Custom and Slow Carousel groups log group `#` in `ax_g` col and decoded block values in `ay_g, az_g, rpm, speed_kph` cols (masked by the 4-bit block mask). Updated firmware also emits one-shot raw `(type, A, B)` triplet `TP20` frames (`can_id = 0x1000 | grp` and `0x2000 | grp`).
+- **`PPS` rows (`REC_PPS = 7`):** Exact 24 columns; `t_us` is the ISR-captured falling edge (`GPIO42`, high-Z) and `gps_ms` carries the inter-PPS period in microseconds (measured `1,000,009 ± 1 µs` on bench, `+8.958 ppm` in `LOG_0029.CSV`).
+- **Offline migration:** [`tools/migrate_log_v2.py`](tools/migrate_log_v2.py) repairs pre-fix logs (`G003` timing `÷10`, linear `PPS` clock-drift correction, promoted 10 Hz merged CSV, JSON report).
 
 > **Why CSV?** At `416 Hz` IMU + `34 Hz` CAN + `10 Hz` GPS, a `16–32 GB` card holds hundreds of hours and every file opens straight in Python/pandas/Excel. Binary packed frames aren't needed until sample rates exceed `1 kHz`.
 
@@ -80,7 +86,7 @@ t_us,seq,rec,ax_g,ay_g,az_g,rpm,speed_kph,map_kpa,maf_gs,thr_pct,pedal_pct,iat_c
 
 ## 3. Waveshare 1.5" `128×128` 16-bit RGB Display Layout
 
-Use a `128×128` RGB565 in-memory framebuffer (`32 KB`) rendered at **`15–20 Hz`** (fast enough for smooth boost/RPM bars, light on CPU). **Short press** on `GPIO1` cycles between **4 pages** (implemented in `firmware/main/ssd1351.c`):
+Use a `128×128` RGB565 in-memory framebuffer (`32 KB`) rendered at **`15–20 Hz`** (fast enough for smooth boost/RPM bars, light on CPU). `ssd1351_task` performs one extra `ssd1351_hw_reset_and_init()` at `~2.8 s` post-boot so the panel wakes cleanly after Wi-Fi/SD/GPS rail transients. **Short press** on `GPIO1` cycles between **5 pages** (implemented in `firmware/main/ssd1351.c`, including **Page 4 — GPS Debug** with fix, sats, `hAcc`, UTC time, and `NAV-SAT` signal bars):
 
 ### Page 0 — Live Measuring Blocks (Default)
 Displays the currently active **Core Fast + Slow Carousel** TP 2.0 groups and decoded cell values directly alongside `CAN`/`IMU`/`SD`/`GPS` status badges and poll rate (`Hz`). Keeping block updates decoupled from the Drive page avoids interrupting CAN polling.
@@ -139,7 +145,7 @@ On boot, the logger starts a WPA2 SoftAP (**SSID:** `GLI-Logger`, **Pass:** `mk5
 | --- | --- | --- |
 | `/` | `GET` | 6-tab offline UI (Live gauges/IMU, 60 s Canvas2D charts, GPS/relative track, Blocks, DTCs, Diag + SD log downloads) |
 | `/api/catalog` | `GET` | Full MED9.1 measuring-block catalog metadata (`kwp_catalog.c`) |
-| `/api/status` | `GET` | Live CAN/TP 2.0, 6-DoF IMU, GPS, SD, DTC, boot `17-Instruments` cluster snapshot, and active group/carousel state |
+| `/api/status` | `GET` | Live CAN/TP 2.0, 6-DoF IMU (`imu_irq`, `imu_irq_hz`), GPS (`pps_cnt`, `pps_us`), SD, DTC, boot `17-Instruments` cluster snapshot, and active group/carousel state |
 | `/api/logs` | `GET` | List up to 64 files in `/sdcard/logs` (active `LIVE` file pinned first, with sizes & free MB) |
 | `/api/logs/dl?name=<file>` | `GET` | Stream log CSV in `4 KB` chunks (validated filename, yields between chunks so CAN/SD never stall) |
 | `/api/groups` | `POST` | Set Core Fast groups & 4-bit block masks (persisted in NVS) |

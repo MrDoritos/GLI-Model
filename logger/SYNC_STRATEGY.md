@@ -71,9 +71,9 @@ Useful during **cold-start garage/tunnel windows** before the Viofo locks satell
 
 ---
 
-## 4. Seamless Drop-In When the `10 Hz` GPS Arrives (Stage 2)
+## 4. Stage 2 Live Status (`M10-25Q` `10 Hz` GPS + `1 PPS` Verified)
 
-When the `u-blox M10` arrives:
-1. Connect it to the reserved UART pins (`GPIO38 / 39`).
-2. Populate the reserved trailing columns (`gps_t_ms`, `lat_deg`, `lon_deg`, `speed_ms`, `heading_deg`, `fix_type`) — **older Stage 1 logs remain 100% schema-compatible** (those columns stay empty).
-3. Logger timestamps lock straight to UTC + `PPS` (1 pulse/sec) hardware edge → no more post-drive alignment needed for geolocation (Viofo stays purely for visual QA & camera calibration!).
+Stage 2 is now live on the logger (`LOG_0029.CSV`, `451.2 s`, `0` drops):
+1. `M10-25Q` `10 Hz` `UBX-NAV-PVT` logs directly on `UART1` (`GPIO38 / 39`) with UTC lock.
+2. `GPIO42` (`TIMEPULSE`, active-LOW high-Z `GPIO_INTR_NEGEDGE`) logs `REC_PPS = 7` edges (`1,000,009 ± 1 µs` on bench, **`+8.958 ppm`** linear crystal drift corrected by [`tools/migrate_log_v2.py`](tools/migrate_log_v2.py)).
+3. Cross-checking against a night/rain Viofo A329S trio confirmed **`MAE = 0.274 mph`** OCR speed lock and **`r = +0.9966`** `vis_yaw` vs `ISM330DHCX` `+gz` at **`lag = -0.45 s`**, pinning down the ~`450 ms` dashcam GPS/OCR latency. Viofo footage is now needed mainly for visual QA and (when unpinned) IR interior steering-wheel tracking until `03-ABS` `G85` is polled.

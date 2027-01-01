@@ -51,14 +51,15 @@ Design rationale for balancing the **`~33 Hz` VW TP 2.0 wire limit** against the
 2. **SLOW Background Carousel (`~3 Hz` budget — 1 poll every `333 ms`):**
    - Deterministically cycles through **`[118, 004, 003, 020, 032, 106, 113]`** (skipping any group already in the active core list).
    - Every slow/health/context channel logs once every **`~2.3 seconds`** automatically with zero manual switching.
-3. **Manual Override (Phone Web UI at `http://192.168.4.1`):**
+3. **Manual Override (Phone Web UI at `http://gli.log` / `192.168.4.1`):**
    - Toggle **Auto Slow Carousel** `OFF` to dedicate all `33 Hz` strictly to your selected `1–6` groups / browser `localStorage` presets.
+   - **Fuel-trim diagnostic preset:** Lock **`002 + 031 + 032 + 230`** (MAF/inj, lambda, LTFT idle/partial, HPFP rail spec vs actual) to isolate the `+19.5%` partial-load lean trim observed in `LOG_0029.CSV`.
 
 ---
 
 ## 5. Future Expansion Path
 
-- **Stage 2 (`10 Hz` GPS + `ISM330DHCX` 6-axis IMU):** Eliminates dashcam time-alignment lag and adds direct gyro yaw/pitch/roll rates at `400+ Hz` with zero CAN bus cost.
+- **Stage 2 (`10 Hz` GPS + `ISM330DHCX` 6-axis IMU — LIVE & VERIFIED):** Active via **`M10-25Q` (`10 Hz` + `GPIO42` `1 PPS`, `+8.958 ppm`)** and **`ISM330DHCX` `INT1` DRDY (`441 Hz`)** with zero CAN bus cost.
 - **Closed-pad `03-ABS` (`MK60`):** Add dedicated single-controller ABS profiles (`001` 4× wheel speeds, `004` `G85` steering angle, `005` `G201` brake pressure) for threshold braking and skidpad days.
-- **Post-breadboard hardware polish:** Set `SD_USE_SHARED_SPI2 = 1` in `firmware/main/board_config.h` to isolate `MCP2515` on `SPI3` and eliminate the 2-second `fsync` `E=40` blip.
+- **Dedicated `SPI3` MicroSD (COMPLETE):** Moving CAN to internal **`TWAI` + `VP230`** freed `SPI3` solely for MicroSD — `LOG_0029.CSV` logged `215,787` rows (`451.2 s`) with **`0` drops and `0` seq gaps**.
 - **Long-term (`50–100 Hz` zero-poll):** Passive listener on the powertrain CAN bus (`0x280`, `0x4A0`/`0x5A0`) if ultra-high-rate wheel speeds/steering/torque are ever needed.

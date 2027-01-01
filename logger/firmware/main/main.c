@@ -961,14 +961,26 @@ static void can_task(void *arg) {
                 /* Group unsupported by ECU (e.g. 130/134/230) — back off THIS group for 30 s, keep session alive! */
                 grp_skip_until_us[grp] = esp_timer_get_time() + 30000000ULL;
                 ESP_LOGW(TAG, "Group %03u unsupported/empty — skipping for 30 s (keeping TP20 alive)", grp);
-            } else if (++tp20_fail_streak >= 2) {
-                ESP_LOGW(TAG, "TP20 session lost, reconnecting...");
-                tp20.connected = false;
-                app_state_lock();
-                s_state.can.state = SUBSYS_NO_DATA;
-                snprintf(s_state.can.detail, 24, "TP20 RECONN");
-                app_state_unlock();
-                vTaskDelay(pdMS_TO_TICKS(50));
+            } else if (++tp20_fail_streak >= 3) {
+                /* Probe once with 0xA3 keepalive before tearing down Turbo Mode */
+                app_tp20_txn_lock();
+                bool alive = tp20_keepalive(&can, &tp20);
+                if (!alive) {
+                    /* Explicit 0xA8 disconnect frees J533/MED9.1 channel immediately instead of ~8 s keepalive stall */
+                    tp20_close(&can, &tp20);
+                }
+                app_tp20_txn_unlock();
+                tp20_fail_streak = 0;
+                if (alive) {
+                    ESP_LOGW(TAG, "TP20 hiccup recovered via 0xA3 keepalive");
+                } else {
+                    ESP_LOGW(TAG, "TP20 session lost, sent 0xA8 & reconnecting...");
+                    app_state_lock();
+                    s_state.can.state = SUBSYS_NO_DATA;
+                    snprintf(s_state.can.detail, 24, "TP20 RECONN");
+                    app_state_unlock();
+                    vTaskDelay(pdMS_TO_TICKS(50));
+                }
             }
 
             now = esp_timer_get_time();

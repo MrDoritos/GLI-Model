@@ -74,17 +74,24 @@ Each cell is a 3-byte KWP2000 formula triplet `(type, A, B)`. All three groups r
 
 ### Verified KWP2000 Cell Scaling Formulas (`0x61 <group>`)
 
-| Type | Formula | Bench Verification | Status |
+| Type | Formula | Verification | Status |
 | :---: | --- | --- | --- |
-| **`0x01`** | `0.2 * A * B` (`RPM`) | `0.2 × 200 × 0 = 0 /min` | ✅ Exact (standard VAG) |
+| **`0x01`** | `0.2 * A * B` (`RPM`) | `40 RPM` exact step (`G001/G003/G004/G113`) | ✅ **Bench + VCDS-verified** |
 | **`0x05`** | `0.1 * A * (B - 100)` (`°C`) | `0.1 × 10 × (52 − 100) = -48.0 °C` | ✅ **Bench-verified** |
-| **`0x12`** | `0.04 * A * B` (`mbar`) | `0.04 × 250 × 42 = 420.0 mbar` | ✅ **Bench-verified** |
+| **`0x12`** | `0.04 * A * B` (`mbar`) | `0.04 × 250 × 42 = 420.0 mbar`, `905 mbar` baro | ✅ **Bench + in-car verified** |
+| **`0x14`** | `0.01 * A * (B - 128)` (`%`) | `G032 c1 = +19.5%` fits VCDS `0.3906%` step (`100/256`); **`G032 c0 = -2.76%` does NOT lie on VCDS `G032_F0`'s `0.1%` grid** | ⚠️ **Verify `c0` via raw `(type, A, B)`** |
 | **`0x16`** | `0.001 * A * B` (`ms`) | `0.001 × 255 × 0 = 0.00 ms` | Confirm non-zero in car |
-| **`0x19`** | `0.01 * A * B` (`g/s`) | `0.00 g/s` on bench (`A=0, B=0`) | Confirm non-zero in car |
+| **`0x19`** | `(256 * A + B) / 180` (`g/s`) | All `174/174` `LOG_0029` `G003 c1` rows satisfy `(256A+B) % 5 == 0` (`1/36 g/s = 0.1 kg/h`); cold idle `4.08`, warm idle `2.86 g/s`, matches VCDS `new_maf` (`4,786` rows, max rounding err `0.16 < 0.18`) | ✅ **VCDS-verified (patched in `tp20_kwp.c`)** |
+| **`0x1B`** | `0.01 * A * (B - 128)` (`°BTDC`) | Exact `0.75°/LSB`, matches VCDS `G003_F3` diffs `[7.5, 0.8, 0.7, 0.8, ...]` *(fixed `0.1 → 0.01`)* | ✅ **VCDS-verified (patched in `tp20_kwp.c`)** |
 | **`0x21`** | `100.0 * B / A` (`%`, guard `A=0`) | `100 × 133 / 133 = 100.0%` & `100 × 0 / 255 = 0.0%` | ✅ **Bench-verified (2 pts)** |
+| **`0x53`** | `0.01 * (256 * A + B)` (`bar`) | All `173/173` `LOG_0029` `G106 c0` rows map cleanly to `45–130 bar`; idle `48.7–52.8 bar` (e.g. `3629 = 19×191 → 50.55`, `4009 = 19×211 → 50.75`) matches VCDS `G230 F0 = 50.00 bar` | ✅ **VCDS-verified (patched in `tp20_kwp.c`)** |
 | **`0x60`** | `0.1 * A * B` (`mbar`) | `0.1 × 200 × 134 = 2680.0 mbar` | ✅ **Bench-verified** |
 
-> *(Also check `cell[7]` in `Group 118`: `(0x14, 100, 128)` — classic VAG `0x14` = `0.01 * A * (B - 128)` = `0.0%`.)*
+> **One-shot raw triplet capture:** Updated firmware logs the first reply of each group as two `REC_TP20` frames (`can_id = 0x1000 | grp` with `[type, A]` pairs and `0x2000 | grp` with `[A, B]` pairs) plus serial `RAW Gxxx (...)` so offline tools can audit any remaining formula (especially `G032 c0`) directly.
+
+### Block-Specific Gotchas (Same Unit ≠ Same Range/Resolution!)
+- **`G054` `cell[0]` (`RPM`) vs `G002/G003/G004/G113/G115` `cell[0]`:** **`G054` steps by `10 RPM` (4× finer!) but hard-clips at `2,550 RPM` (`255 × 10`).** Never mix `G054` RPM into a shared `rpm` column without rejecting/gating `>= 2,550` — prefer `G054` only below `2,550 RPM` and use `G002`/`G115` (`40 RPM` step, full range) above.
+- **Note on `LOG_0029.CSV`:** `main.c` currently writes `G054 c0` into the shared `CAN` `rpm` column, causing a `2,550 ↔ 4,320` sawtooth whenever `G054` polls above `2,550 RPM`. Keep `G054` `rpm` gated or separated per group in offline analysis and future firmware.
 
 ---
 
